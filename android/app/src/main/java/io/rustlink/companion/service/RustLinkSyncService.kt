@@ -1069,6 +1069,18 @@ class RustLinkSyncService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val pushClipIntent = Intent(this, io.rustlink.companion.ui.ClipboardPushActivity::class.java)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+        val pushClipPi = PendingIntent.getActivity(
+            this,
+            4102,
+            pushClipIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_smartphone)
             .setContentTitle(title)
@@ -1076,6 +1088,7 @@ class RustLinkSyncService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pi)
+            .addAction(R.drawable.ic_clipboard, "Send clipboard", pushClipPi)
             .build()
     }
 

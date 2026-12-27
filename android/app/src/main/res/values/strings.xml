@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">RustLink</string>
     <string name="share_with_rustlink">Share with RustLink</string>
+    <string name="send_to_pc_clipboard">Send to PC</string>
+    <string name="tile_send_clipboard">Send clipboard</string>
 </resources>
