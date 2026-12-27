@@ -1,0 +1,357 @@
+(() => {
+  const REPO = "patelmohitwork/RustLink";
+  const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
+  const FALLBACK_RELEASE = {
+    tag_name: "v0.1.0",
+    published_at: "2026-12-27T18:50:00Z",
+    html_url: `https://github.com/${REPO}/releases/tag/v0.1.0`,
+    assets: [
+      {
+        name: "RustLink-v0.1.0-windows-x64.zip",
+        size: 5379195,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/RustLink-v0.1.0-windows-x64.zip`,
+        label: "Windows 10/11 (x64) · Installer + Portable",
+        desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
+        sha256: ""
+      },
+      {
+        name: "rustlink.exe",
+        size: 10842275,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/rustlink.exe`,
+        label: "Windows 10/11 (x64) · Standalone EXE",
+        desc: "Single executable with embedded fonts, icons, SQLite, and static C runtime (no VC++ Redistributable required).",
+        sha256: ""
+      },
+      {
+        name: "RustLink-v0.1.0-android-universal.apk",
+        size: 24001904,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/RustLink-v0.1.0-android-universal.apk`,
+        label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
+        desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
+        sha256: ""
+      },
+      {
+        name: "SHA256SUMS.txt",
+        size: 320,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/SHA256SUMS.txt`,
+        label: "Checksums",
+        desc: "SHA-256 verification digests for every asset published in this release.",
+        sha256: ""
+      }
+    ]
+  };
+
+  const SHOTS = [
+    { src: "screenshots/01_messages_dark.png", title: "Messages (Dark)", meta: "Split pane · Attachments · Read sync" },
+    { src: "screenshots/03_calls.png", title: "Calls & Dialer", meta: "History filters · Flush keypad" },
+    { src: "screenshots/04_photos_gallery.png", title: "Photos Gallery", meta: "Lazy previews · Capture-date sort" },
+    { src: "screenshots/06_apps.png", title: "Apps & Remote Screen", meta: "Synced icons · Control window" },
+    { src: "screenshots/08_contacts.png", title: "Contacts", meta: "Favorites first · Quick call/message" },
+    { src: "screenshots/23_messages_light_theme.png", title: "Light Theme", meta: "Light / Dark / System modes" }
+  ];
+
+  const FEATURES = [
+    { area: "windows", title: "Low-memory glow desktop app", desc: "Switched from wgpu to OpenGL (glow) with LTO, single thumbnail worker, 36-texture LRU cache, and tray working-set trimming.", tags: ["Windows", "54 MB RAM"] },
+    { area: "windows", title: "Persistent system tray & single-instance guard", desc: "Stays running in the tray until shutdown via Local\\RustLinkSingleInstance, optional Windows startup entry (off by default), and WM_QUERYENDSESSION handling.", tags: ["Windows", "Tray"] },
+    { area: "windows", title: "Messages with auto mark-as-read", desc: "Opening a thread marks it read persistently on PC until a newer message arrives and dismisses the matching notification on Android.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Calls history, dialer & Ring PC alert", desc: "Filterable call log, contact-matched dialer keypad, native Android call handoff, and a pulsing Ringing this PC overlay with looping winmm.dll alert audio.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Photos lazy preview grid & real date sort", desc: "Aspect-preserved 280 px previews, lazy full-res lightbox, DATE_TAKEN + filename date fallback sorting, drag-and-drop import/send, rotate, zoom, and delete confirmation.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Apps list & floating Control screen", desc: "Synced Android app icons with sorting, ADB launch, and a separate floating control window with H.264 streaming or fast compressed PNG fallback on ColorOS 16+.", tags: ["Windows", "ADB"] },
+    { area: "windows", title: "Bidirectional file transfer & Share shortcut", desc: "Collision-safe staging, SHA-256 verification (X-File-SHA256), drag-and-drop, Downloads/RustLink saving on Android, and per-user Share with RustLink menu targets.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Contacts directory & quick actions", desc: "Full A–Z contact sync, favorites filter, Favorites first / A–Z / Z–A sorting, and one-click call or message buttons.", tags: ["Windows", "Android"] },
+    { area: "clipboard", title: "Timestamped shared clipboard pool", desc: "Single encrypted pool with PC-first seeding on initial connect, non-clobbering reconnects, echo guards, and a 20-item PC pool modal with Copy / Send / Auto sync.", tags: ["Clipboard", "Windows", "Android"] },
+    { area: "clipboard", title: "Instant PC → phone sync while hidden in tray", desc: "Native Win32 WM_CLIPBOARDUPDATE listener pushes Windows copies immediately even when the desktop window is closed to the tray.", tags: ["Clipboard", "Windows"] },
+    { area: "clipboard", title: "Zero-app-open Android clipboard triggers", desc: "Push phone copies without opening RustLink via Send to PC (ACTION_PROCESS_TEXT), the ongoing notification Send clipboard action, and the Quick Settings tile.", tags: ["Clipboard", "Android"] },
+    { area: "android", title: "Offline CameraX + ML Kit QR scanner", desc: "CameraX 1.4.1 with bundled Google ML Kit Barcode Scanning 17.3.0 (no internet needed), autofocus, tap-to-focus, Start/Stop toggle, and gallery QR scan.", tags: ["Android", "Pairing"] },
+    { area: "android", title: "Foreground sync & Notification Listener", desc: "Persistent RustLinkSyncService (stopWithTask=false), auto-restart on package update, Android 15 redacted SMS enrichment via READ_SMS, and quick reply.", tags: ["Android", "Background"] },
+    { area: "android", title: "14-item live Permissions dashboard", desc: "Shows granted/missing state for notifications, DND, SMS, contacts, calls, photos, camera, Bluetooth, and unrestricted battery with a Grant all missing button.", tags: ["Android"] },
+    { area: "security", title: "Multi-endpoint TLS 1.2/1.3 with SHA-256 pinning", desc: "Hybrid QR payload probes LAN → Wi-Fi → Tailscale → VPN → Other in order, verifying the ECDSA P-256 cert fingerprint with constant-time MessageDigest.isEqual.", tags: ["Security", "TLS"] },
+    { area: "security", title: "AES-256-GCM storage with DPAPI & Keystore", desc: "SQLite WAL encrypted per column on PC (DPAPI master key). Android stores tokens, transfers, and clipboard state in Android Keystore AES-256-GCM (allowBackup=false).", tags: ["Security", "At Rest"] },
+    { area: "security", title: "Constant-time auth & pairing abuse limits", desc: "SHA-256 hashed CSPRNG bearer tokens checked before multipart/WS extractors, one-time 5-minute pairing PINs (410 Gone), and per-IP rate limiting (429).", tags: ["Security", "API"] },
+    { area: "security", title: "Static-CRT Windows build & Bluetooth IP sync", desc: "Windows release exe statically links the MSVC CRT (zero VCRUNTIME140.dll dependency). Win32 Bluetooth RFCOMM responder advertises changed PC IPs.", tags: ["Windows", "Security"] }
+  ];
+
+  const ROADMAP = [
+    { group: "high", title: "Android release keystore signing", desc: "Document custom production keystore setup (without committing secrets) so future APK updates never trigger key-change reinstalls or Play Protect warnings.", tags: ["High Priority", "Android"] },
+    { group: "high", title: "Large-file transfer benchmarks & resume", desc: "Verify 100 MB–2 GB transfers, add live speed/ETA progress bar, pause/cancel/resume, and reconnect recovery.", tags: ["High Priority", "Desktop", "Android"] },
+    { group: "high", title: "30–60 fps streaming on ColorOS 16+", desc: "Evaluate user-authorized MediaProjection or scrcpy-style server streaming where OEM SELinux blocks adb shell screenrecord.", tags: ["High Priority", "Android"] },
+    { group: "desktop", title: "Control screen floating pill gutters", desc: "Fix dark gutter strips rendered behind transparent floating side and bottom control pills in eframe on Windows.", tags: ["Desktop"] },
+    { group: "desktop", title: "Re-capture clean README screenshots", desc: "Regenerate docs/screenshots/ on a free port so no capture shows a transient \"Port already in use\" toast.", tags: ["Desktop", "Docs"] },
+    { group: "desktop", title: "Native WinRT toast notifications", desc: "Replace PowerShell-invoked Windows toast alerts with direct WinRT / windows-rs calls for zero spawn latency.", tags: ["Desktop"] },
+    { group: "desktop", title: "MSI installer, Scoop & winget", desc: "Package RustLink for winget/Scoop and provide an optional signed Windows installer beyond the per-user script.", tags: ["Desktop", "Distribution"] },
+    { group: "desktop", title: "Multi-device switching polish", desc: "Improve managing multiple paired phones concurrently with per-device preferences and connection history.", tags: ["Desktop"] },
+    { group: "desktop", title: "Classic Bluetooth HFP audio routing", desc: "Route active phone call audio (microphone and speakers) through Windows over Bluetooth Hands-Free Profile.", tags: ["Desktop", "Bluetooth"] },
+    { group: "desktop", title: "Modern Windows 11 Share flyout", desc: "Optional signed MSIX sparse package so Share with RustLink appears directly in the modern Share sheet instead of only Send to.", tags: ["Desktop"] },
+    { group: "desktop", title: "Clipboard pool unit tests", desc: "Add automated Rust tests for first-connect PC seeding, non-clobbering reconnects, timestamp conflict rules, and echo prevention.", tags: ["Desktop", "Testing"] },
+    { group: "android", title: "Clipboard pool history UI on Android", desc: "Sync and display recent pool items inside Share & Clipboard on Android (currently displays the latest item while PC shows 20).", tags: ["Android"] },
+    { group: "android", title: "Optional IME companion for zero-tap copy", desc: "Investigate an optional standalone InputMethodService companion for users who want zero-tap phone → PC clipboard sync without root.", tags: ["Android"] },
+    { group: "android", title: "Remove deprecated PhoneStateListener", desc: "Isolate or replace the legacy API 26–30 PhoneStateListener fallback to eliminate the sole Kotlin compiler deprecation warning.", tags: ["Android"] },
+    { group: "android", title: "OEM Bluetooth IP-change hardening", desc: "Test and tighten automatic RFCOMM IP updates across Pixel, Samsung One UI, Xiaomi HyperOS, and OnePlus ColorOS.", tags: ["Android", "Bluetooth"] },
+    { group: "android", title: "Optional default-SMS role evaluation", desc: "Evaluate full content://sms read=1 marking for users willing to assign the default SMS role (currently cancels mirrored notifications).", tags: ["Android"] },
+    { group: "android", title: "Android automated unit tests", desc: "Add unit tests for PairingPayload, EndpointProber, clipboard timestamp conflicts, and SecureStore serialization.", tags: ["Android", "Testing"] },
+    { group: "platforms", title: "iOS companion app", desc: "Desktop schema and UI include iOS placeholders, but no native iOS companion app exists yet.", tags: ["Platforms"] },
+    { group: "platforms", title: "Linux & macOS desktop support", desc: "Replace non-Windows stubs for system tray, clipboard listener, startup registration, Share menu, and Bluetooth discovery.", tags: ["Platforms"] },
+    { group: "platforms", title: "Protocol & troubleshooting docs", desc: "Publish docs/PROTOCOL.md plus Tailscale setup, Windows Firewall, and OEM battery-optimization guides.", tags: ["Docs"] }
+  ];
+
+  const CHECK_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+  const OPEN_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/></svg>`;
+  const DL_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`;
+
+  const toastEl = document.getElementById("toast");
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2200);
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    })[c]);
+  }
+
+  // Theme toggle
+  const savedTheme = localStorage.getItem("rl_theme");
+  const initialTheme = savedTheme || "dark";
+  document.documentElement.dataset.theme = initialTheme;
+  const themeBtn = document.getElementById("themeToggle");
+  function syncThemeIcon() {
+    const isLight = document.documentElement.dataset.theme === "light";
+    themeBtn.setAttribute("aria-label", isLight ? "Switch to dark theme" : "Switch to light theme");
+    themeBtn.innerHTML = isLight
+      ? `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>`
+      : `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></svg>`;
+  }
+  syncThemeIcon();
+  themeBtn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("rl_theme", next);
+    syncThemeIcon();
+  });
+
+  // Hero screenshot stage
+  const stageImg = document.getElementById("stageImg");
+  const stageTabs = document.querySelectorAll(".stage-tab");
+  let activeShotIdx = 0;
+  stageTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => {
+      activeShotIdx = idx;
+      stageTabs.forEach(t => t.setAttribute("aria-selected", t === btn ? "true" : "false"));
+      stageImg.style.opacity = "0";
+      setTimeout(() => {
+        stageImg.src = SHOTS[idx].src;
+        stageImg.alt = SHOTS[idx].title;
+        stageImg.style.opacity = "1";
+      }, 120);
+    });
+  });
+
+  // Lightbox
+  const lb = document.getElementById("lightbox");
+  const lbImg = document.getElementById("lbImg");
+  const lbCap = document.getElementById("lbCap");
+  let lbIdx = 0;
+  function openLightbox(idx) {
+    lbIdx = (idx + SHOTS.length) % SHOTS.length;
+    lbImg.src = SHOTS[lbIdx].src;
+    lbImg.alt = SHOTS[lbIdx].title;
+    lbCap.textContent = `${SHOTS[lbIdx].title} — ${SHOTS[lbIdx].meta}`;
+    lb.hidden = false;
+    document.body.style.overflow = "hidden";
+  }
+  function closeLightbox() {
+    lb.hidden = true;
+    document.body.style.overflow = "";
+  }
+  document.getElementById("stageFrame").addEventListener("click", () => openLightbox(activeShotIdx));
+  document.querySelectorAll(".shot-card").forEach((el, idx) => {
+    el.addEventListener("click", () => openLightbox(idx));
+  });
+  document.getElementById("lbClose").addEventListener("click", closeLightbox);
+  document.getElementById("lbPrev").addEventListener("click", () => openLightbox(lbIdx - 1));
+  document.getElementById("lbNext").addEventListener("click", () => openLightbox(lbIdx + 1));
+  lb.addEventListener("click", e => { if (e.target === lb) closeLightbox(); });
+  document.addEventListener("keydown", e => {
+    if (lb.hidden) return;
+    if (e.key === "Escape") closeLightbox();
+    if (e.key === "ArrowLeft") openLightbox(lbIdx - 1);
+    if (e.key === "ArrowRight") openLightbox(lbIdx + 1);
+  });
+
+  // Install tabs
+  document.querySelectorAll("[data-install-tab]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-install-tab");
+      document.querySelectorAll("[data-install-tab]").forEach(b => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      document.querySelectorAll("[data-install-pane]").forEach(p => {
+        p.hidden = p.getAttribute("data-install-pane") !== target;
+      });
+    });
+  });
+
+  // Render features list with filter
+  const featureList = document.getElementById("featureList");
+  const featureCount = document.getElementById("featureCount");
+  featureList.innerHTML = FEATURES.map(f => `
+    <div class="list-row" data-feature-area="${escapeHtml(f.area)}">
+      <div class="row-icon">${CHECK_SVG}</div>
+      <div>
+        <div class="row-title">${escapeHtml(f.title)}</div>
+        <div class="row-desc">${escapeHtml(f.desc)}</div>
+      </div>
+      <div class="row-tags">
+        <span class="pill pill-shipped">Shipped</span>
+        ${f.tags.map(t => `<span class="pill">${escapeHtml(t)}</span>`).join("")}
+      </div>
+    </div>
+  `).join("");
+  function updateFeatureFilter(area) {
+    let shown = 0;
+    featureList.querySelectorAll(".list-row").forEach(row => {
+      const match = area === "all" || row.getAttribute("data-feature-area") === area;
+      row.hidden = !match;
+      if (match) shown++;
+    });
+    featureCount.textContent = `${shown} of ${FEATURES.length} shipped`;
+  }
+  updateFeatureFilter("all");
+  document.querySelectorAll("[data-feature-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-feature-filter]").forEach(b => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      updateFeatureFilter(btn.getAttribute("data-feature-filter"));
+    });
+  });
+
+  // Render roadmap list with filter
+  const roadmapList = document.getElementById("roadmapList");
+  const roadmapCount = document.getElementById("roadmapCount");
+  roadmapList.innerHTML = ROADMAP.map(r => `
+    <div class="list-row" data-roadmap-group="${escapeHtml(r.group)}">
+      <div class="row-icon row-icon-open">${OPEN_SVG}</div>
+      <div>
+        <div class="row-title">${escapeHtml(r.title)}</div>
+        <div class="row-desc">${escapeHtml(r.desc)}</div>
+      </div>
+      <div class="row-tags">
+        ${r.tags.map(t => `<span class="pill ${t === "High Priority" ? "pill-high" : ""}">${escapeHtml(t)}</span>`).join("")}
+      </div>
+    </div>
+  `).join("");
+  function updateRoadmapFilter(group) {
+    let shown = 0;
+    roadmapList.querySelectorAll(".list-row").forEach(row => {
+      const match = group === "all" || row.getAttribute("data-roadmap-group") === group;
+      row.hidden = !match;
+      if (match) shown++;
+    });
+    roadmapCount.textContent = `${shown} of ${ROADMAP.length} open items`;
+  }
+  updateRoadmapFilter("all");
+  document.querySelectorAll("[data-roadmap-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-roadmap-filter]").forEach(b => b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+      updateRoadmapFilter(btn.getAttribute("data-roadmap-filter"));
+    });
+  });
+
+  // Describe release assets nicely
+  function describeAsset(asset) {
+    const n = asset.name.toLowerCase();
+    if (n.endsWith("-windows-x64.zip")) {
+      return { label: "Windows 10/11 (x64) · Installer + Portable", desc: "Recommended. Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.", primary: true };
+    }
+    if (n === "rustlink.exe") {
+      return { label: "Windows 10/11 (x64) · Standalone EXE", desc: "Single executable with embedded fonts, icons, bundled SQLite, and static C runtime (no VC++ Redistributable required).", primary: false };
+    }
+    if (n.endsWith(".apk")) {
+      return { label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)", desc: "Includes arm64-v8a, armeabi-v7a, x86, and x86_64 plus bundled offline Google ML Kit barcode scanner.", primary: true };
+    }
+    if (n.includes("sha256")) {
+      return { label: "SHA-256 Checksums", desc: "Verification digests for all files in this release.", primary: false };
+    }
+    return { label: asset.name, desc: "Release artifact published via GitHub Actions.", primary: false };
+  }
+
+  function renderRelease(rel, shaMap, isLive) {
+    const releaseLine = document.getElementById("heroReleaseMeta");
+    const dateStr = rel.published_at
+      ? new Date(rel.published_at).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })
+      : "Latest";
+    releaseLine.innerHTML = `<span><span class="status-dot"></span>${escapeHtml(rel.tag_name)}</span><span>${escapeHtml(dateStr)}</span><span>MIT License</span><span>${isLive ? "Synced live from GitHub" : "Static fallback metadata"}</span>`;
+
+    const tagBadge = document.getElementById("downloadTag");
+    tagBadge.textContent = rel.tag_name;
+
+    const list = document.getElementById("downloadList");
+    const order = a => {
+      if (a.name.endsWith("-windows-x64.zip")) return 0;
+      if (a.name === "rustlink.exe") return 1;
+      if (a.name.endsWith(".apk")) return 2;
+      return 3;
+    };
+    const sorted = [...(rel.assets || [])].sort((a, b) => order(a) - order(b));
+    list.innerHTML = sorted.map(asset => {
+      const info = describeAsset(asset);
+      const hash = shaMap[asset.name] || asset.sha256 || "";
+      return `
+        <div class="ledger-row">
+          <div>
+            <div class="row-title">
+              <span class="mono">${escapeHtml(asset.name)}</span>
+              ${info.primary ? `<span class="pill pill-accent">Recommended</span>` : ""}
+            </div>
+            <div class="row-desc">${escapeHtml(info.label)} — ${escapeHtml(info.desc)}</div>
+            ${hash ? `<div class="hash-line"><span class="mono">sha256:${escapeHtml(hash.slice(0, 16))}…</span><button type="button" class="copy-mini" data-copy="${escapeHtml(hash)}">Copy SHA-256</button></div>` : ""}
+          </div>
+          <div class="asset-meta mono">${formatBytes(asset.size)}</div>
+          <div>
+            <a class="btn ${info.primary ? "btn-primary" : "btn-secondary"} btn-sm" href="${escapeHtml(asset.browser_download_url)}" rel="noopener">
+              ${DL_SVG} Download
+            </a>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    list.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(btn.getAttribute("data-copy"));
+          showToast("SHA-256 checksum copied");
+        } catch {
+          showToast("Copy failed — open SHA256SUMS.txt directly");
+        }
+      });
+    });
+  }
+
+  // Render immediately with verified v0.1.0 fallback, then hydrate live from GitHub Releases API
+  renderRelease(FALLBACK_RELEASE, {}, false);
+
+  (async () => {
+    try {
+      const res = await fetch(RELEASE_API, { headers: { Accept: "application/vnd.github+json" } });
+      if (!res.ok) return;
+      const rel = await res.json();
+      const shaMap = {};
+      (rel.assets || []).forEach(a => {
+        if (typeof a.digest === "string" && a.digest.startsWith("sha256:")) {
+          shaMap[a.name] = a.digest.slice(7);
+        }
+      });
+      renderRelease(rel, shaMap, true);
+    } catch {
+      // Offline or rate-limited — verified fallback stays visible cleanly.
+    }
+  })();
+})();

@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RustLink — Low-Memory Windows &amp; Android Companion</title>
+  <meta name="description" content="A fast, low-memory (~54 MB RAM / 10 MB EXE), privacy-first Windows companion for Android built in Rust and native Kotlin with TLS 1.3, AES-256-GCM, and DPAPI encryption." />
+  <link rel="icon" type="image/png" href="assets/logo_64.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#">
+        <img src="assets/logo_64.png" alt="RustLink logo" width="28" height="28" />
+        <span>RustLink</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#downloads">Downloads</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#roadmap">Roadmap</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Switch to light theme"></button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/patelmohitwork/RustLink" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.3.8-.6v-2.1c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
+          GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <h1>Your phone and PC, linked locally in 54&nbsp;MB.</h1>
+          <p class="hero-lead">
+            RustLink brings messages, calls, notifications, photos, apps, remote control, file transfer, and a shared clipboard pool between Windows and Android — encrypted with TLS&nbsp;1.3, AES-256-GCM, and DPAPI, with zero cloud relay or accounts.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#downloads">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              Download v0.1.0
+            </a>
+            <a class="btn btn-secondary" href="#roadmap">View open roadmap</a>
+          </div>
+          <div id="heroReleaseMeta" class="release-line">
+            <span><span class="status-dot"></span>v0.1.0</span>
+            <span>MIT License</span>
+            <span>Windows 10/11 &amp; Android 8–16</span>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div id="stageFrame" class="stage-frame" title="Click to inspect full screenshot">
+            <img id="stageImg" src="screenshots/01_messages_dark.png" alt="RustLink Messages dark interface" />
+          </div>
+          <div class="stage-tabs" role="tablist" aria-label="App screenshots">
+            <button class="stage-tab" type="button" role="tab" aria-selected="true">Messages</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false">Calls</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false">Photos</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false">Apps</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false">Contacts</button>
+            <button class="stage-tab" type="button" role="tab" aria-selected="false">Light theme</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Downloads <span id="downloadTag" class="pill pill-accent mono">v0.1.0</span></h2>
+            <p class="section-sub">
+              Pulled live from GitHub Releases. The Windows executable statically links the MSVC C runtime so it launches cleanly on fresh Windows 10/11 PCs without installing <code>VCRUNTIME140.dll</code>.
+            </p>
+          </div>
+          <a class="btn btn-secondary btn-sm" href="https://github.com/patelmohitwork/RustLink/releases" rel="noopener">All releases</a>
+        </div>
+
+        <div id="downloadList" class="ledger" aria-live="polite"></div>
+
+        <div class="install-block">
+          <div class="install-tabs" role="group" aria-label="Install instructions">
+            <button class="filter-btn" type="button" data-install-tab="win" aria-pressed="true">Windows install</button>
+            <button class="filter-btn" type="button" data-install-tab="android" aria-pressed="false">Android install</button>
+            <button class="filter-btn" type="button" data-install-tab="source" aria-pressed="false">Build from source</button>
+          </div>
+          <div class="install-pane" data-install-pane="win">
+            <p class="note-line" style="margin-top:0">Extract <code>RustLink-v0.1.0-windows-x64.zip</code> and double-click <code>Install-RustLink.cmd</code> (no admin needed), or run <code>rustlink.exe</code> directly as a portable app.</p>
+            <p class="note-line">Unsigned open-source release: if Windows SmartScreen warns, click <strong>More info → Run anyway</strong>. Allow <strong>Private networks</strong> if Windows Firewall prompts so your phone can connect on port <code>37842</code>.</p>
+          </div>
+          <div class="install-pane" data-install-pane="android" hidden>
+            <p class="note-line" style="margin-top:0">Install <code>RustLink-v0.1.0-android-universal.apk</code> (package <code>work.mohitpatel.rustlink</code>, Android 8.0–16, all 4 ABIs).</p>
+            <p class="note-line">Enable <strong>Install unknown apps</strong> for your browser or Files app. If Play Protect prompts about an unknown developer, tap <strong>More details → Install anyway</strong>. Pair via the QR scanner (works offline with bundled ML Kit), then optionally add the <strong>Send clipboard</strong> Quick Settings tile.</p>
+          </div>
+          <div class="install-pane" data-install-pane="source" hidden>
+<pre><code>git clone https://github.com/patelmohitwork/RustLink.git
+cd RustLink
+
+# Windows PC (static CRT, ~10.4 MB exe)
+cargo test
+cargo build --release
+
+# Android companion (universal APK)
+gradle -p android assembleRelease --no-daemon</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Low-memory benchmark</h2>
+            <p class="section-sub">Measured on Windows 11 (x64) with a paired Android phone connected over encrypted TLS.</p>
+          </div>
+        </div>
+
+        <div class="bench-grid">
+          <div class="bench-list">
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">Task Manager Memory (Foreground)</span>
+                <span class="bench-nums tabular">~160 MB → <strong>54.3 MB</strong> (−66%)</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-before" style="width:100%"></div></div>
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:33.9%"></div></div>
+              </div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">Task Manager Memory (Background Tray)</span>
+                <span class="bench-nums tabular"><strong>29.6 MB</strong> Private WS</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:18.5%"></div></div>
+              </div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">Total Working Set (Foreground)</span>
+                <span class="bench-nums tabular">271.6 MB → <strong>84.3 MB</strong> (−69%)</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-before" style="width:100%"></div></div>
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:31.0%"></div></div>
+              </div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">Private Commit Memory</span>
+                <span class="bench-nums tabular">560.8 MB → <strong>94.9 MB</strong> (−83%)</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-before" style="width:100%"></div></div>
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:16.9%"></div></div>
+              </div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">OS Threads</span>
+                <span class="bench-nums tabular">55 → <strong>19</strong> (−65%)</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-before" style="width:100%"></div></div>
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:34.5%"></div></div>
+              </div>
+            </div>
+            <div class="bench-item">
+              <div class="bench-top">
+                <span class="bench-name">Release Executable Size (dynamic → glow)</span>
+                <span class="bench-nums tabular">24.86 MB → <strong>10.10 MB</strong> (−59%)</span>
+              </div>
+              <div class="bar-pair">
+                <div class="bar-track"><div class="bar-fill bar-before" style="width:100%"></div></div>
+                <div class="bar-track"><div class="bar-fill bar-after" style="width:40.6%"></div></div>
+              </div>
+              <div class="bar-legend">
+                <span><span class="legend-dot bar-before"></span>Before (<code>wgpu</code>)</span>
+                <span><span class="legend-dot bar-after"></span>After (<code>glow</code> + LTO)</span>
+              </div>
+              <p class="note-line" style="margin-top:8px;font-size:12.5px">Statically linking the MSVC CRT for v0.1.0 brings the standalone zero-DLL exe to <code>10.34–10.39 MB</code>.</p>
+            </div>
+          </div>
+
+          <ul class="plain-list">
+            <li>
+              <strong>OpenGL (<code>glow</code>) instead of <code>wgpu</code></strong>
+              Avoids loading 370+ MB of DX12, Vulkan, and ray-tracing shader compiler DLLs and dozens of GPU driver threads.
+            </li>
+            <li>
+              <strong>Size-optimized thin LTO profile</strong>
+              <code>opt-level = "s"</code>, <code>lto = "thin"</code>, <code>codegen-units = 1</code>, stripped symbols, and <code>panic = "abort"</code>.
+            </li>
+            <li>
+              <strong>Bounded texture &amp; worker caches</strong>
+              One thumbnail worker thread, viewport culling, 280 px previews, and a 36-texture LRU cap released automatically when hiding to tray.
+            </li>
+            <li>
+              <strong>Trimmed runtime &amp; SQLite</strong>
+              Tokio uses 2 worker threads (1 MB stacks), SQLite uses a 1 MB cache (<code>mmap_size = 0</code>), and hybrid-GPU hints prefer integrated graphics.
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Screenshots</h2>
+            <p class="section-sub">Captured directly from the Windows <code>glow</code> build using built-in sample data (<code>--capture-dir</code>). Click any frame to zoom.</p>
+          </div>
+        </div>
+        <div class="shots-grid">
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/01_messages_dark.png" alt="Messages screen in dark mode" loading="lazy" />
+            <figcaption>Messages (Dark)<span>Read sync</span></figcaption>
+          </figure>
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/03_calls.png" alt="Calls history and dialer" loading="lazy" />
+            <figcaption>Calls &amp; Dialer<span>Keypad</span></figcaption>
+          </figure>
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/04_photos_gallery.png" alt="Photos preview grid with sort toolbar" loading="lazy" />
+            <figcaption>Photos<span>Date sort</span></figcaption>
+          </figure>
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/06_apps.png" alt="Synced Android apps screen" loading="lazy" />
+            <figcaption>Apps &amp; Control<span>ADB + Icons</span></figcaption>
+          </figure>
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/08_contacts.png" alt="Contacts directory sorted favorites first" loading="lazy" />
+            <figcaption>Contacts<span>Favorites first</span></figcaption>
+          </figure>
+          <figure class="shot-card" tabindex="0">
+            <img src="screenshots/23_messages_light_theme.png" alt="Messages screen in light theme" loading="lazy" />
+            <figcaption>Light Theme<span>Obsidian Light</span></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Shipped features</h2>
+            <p class="section-sub">Every feature currently built and wired in <code>src/</code> and <code>android/</code> — <span id="featureCount" class="count-pill"></span>.</p>
+          </div>
+          <div class="filter-bar" role="group" aria-label="Filter features">
+            <button class="filter-btn" type="button" data-feature-filter="all" aria-pressed="true">All</button>
+            <button class="filter-btn" type="button" data-feature-filter="windows" aria-pressed="false">Windows</button>
+            <button class="filter-btn" type="button" data-feature-filter="android" aria-pressed="false">Android</button>
+            <button class="filter-btn" type="button" data-feature-filter="clipboard" aria-pressed="false">Clipboard</button>
+            <button class="filter-btn" type="button" data-feature-filter="security" aria-pressed="false">Security</button>
+          </div>
+        </div>
+        <div id="featureList" class="ledger"></div>
+      </div>
+    </section>
+
+    <section id="security" class="section">
+      <div class="wrap two-col">
+        <div>
+          <h2>Security model</h2>
+          <p class="section-sub" style="margin-bottom:20px">Built for direct private connections with zero third-party relays.</p>
+          <ul class="plain-list">
+            <li>
+              <strong>HTTPS / WSS with certificate pinning</strong>
+              Self-signed ECDSA P-256 certificate served over <code>tokio-rustls</code> (TLS 1.2/1.3). Android pins the leaf SHA-256 fingerprint using constant-time <code>MessageDigest.isEqual</code>.
+            </li>
+            <li>
+              <strong>Encrypted storage at rest</strong>
+              SQLite WAL columns use AES-256-GCM (<code>v1:</code> envelope, random 96-bit nonce) wrapped by Windows DPAPI on PC and Android Keystore on mobile (<code>allowBackup="false"</code>).
+            </li>
+            <li>
+              <strong>Constant-time auth &amp; rate limiting</strong>
+              Bearer tokens are hashed with SHA-256 and checked in middleware before multipart or WebSocket extractors. Pairing PINs expire in 5 minutes and rate-limit per IP.
+            </li>
+            <li>
+              <strong>Strict file confinement</strong>
+              Transfers verify SHA-256 digests (<code>X-File-SHA256</code>), sanitize filenames, and stay confined inside your configured transfer folder.
+            </li>
+          </ul>
+        </div>
+        <div>
+          <h2>Known OS limits</h2>
+          <p class="section-sub" style="margin-bottom:20px">Platform restrictions documented honestly — no hidden workarounds.</p>
+          <ul class="plain-list">
+            <li>
+              <strong>Android 10–16 background clipboard rule</strong>
+              <code>ClipboardService</code> (<code>op=29</code>) blocks sideloaded apps from silently reading the clipboard in the background. Use <strong>Send to PC</strong> (text menu), the notification <strong>Send clipboard</strong> action, the <strong>Quick Settings tile</strong>, or open RustLink. PC → phone syncs instantly.
+            </li>
+            <li>
+              <strong>ColorOS 16+ <code>screenrecord</code> restriction</strong>
+              Oppo / OnePlus / Realme Android 16 ROMs block <code>adb shell screenrecord</code> under SELinux, so Control screen automatically falls back to fast compressed PNG frames (~2–3 fps).
+            </li>
+            <li>
+              <strong>Non-default SMS <code>read=1</code></strong>
+              Android limits writing <code>content://sms</code> read state to the default SMS app. Reading on PC saves state locally and cancels the mirrored notification on the phone.
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <h2>Roadmap — what still needs work</h2>
+            <p class="section-sub">Open checklist synced with the repository README — <span id="roadmapCount" class="count-pill"></span>.</p>
+          </div>
+          <div class="filter-bar" role="group" aria-label="Filter roadmap">
+            <button class="filter-btn" type="button" data-roadmap-filter="all" aria-pressed="true">All</button>
+            <button class="filter-btn" type="button" data-roadmap-filter="high" aria-pressed="false">High priority</button>
+            <button class="filter-btn" type="button" data-roadmap-filter="desktop" aria-pressed="false">Desktop</button>
+            <button class="filter-btn" type="button" data-roadmap-filter="android" aria-pressed="false">Android</button>
+            <button class="filter-btn" type="button" data-roadmap-filter="platforms" aria-pressed="false">Platforms &amp; Docs</button>
+          </div>
+        </div>
+        <div id="roadmapList" class="ledger"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>RustLink · MIT License · Local-first Windows &amp; Android companion</span>
+      <div class="footer-links">
+        <a href="https://github.com/patelmohitwork/RustLink" rel="noopener">Repository</a>
+        <a href="https://github.com/patelmohitwork/RustLink/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+        <a href="https://github.com/patelmohitwork/RustLink/issues" rel="noopener">Issues</a>
+        <a href="https://github.com/patelmohitwork/RustLink/blob/main/LICENSE" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot preview" hidden>
+    <img id="lbImg" src="" alt="" />
+    <div class="lightbox-bar">
+      <span id="lbCap"></span>
+      <div style="display:flex;gap:8px">
+        <button id="lbPrev" class="btn btn-secondary btn-sm" type="button">Previous</button>
+        <button id="lbNext" class="btn btn-secondary btn-sm" type="button">Next</button>
+        <button id="lbClose" class="btn btn-primary btn-sm" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
