@@ -18,10 +18,11 @@
   </p>
 
   <p>
+    <a href="https://patelmohitwork.github.io/RustLink/"><strong>Website</strong></a> ·
+    <a href="https://github.com/patelmohitwork/RustLink/releases/latest"><strong>Download</strong></a> ·
     <a href="#low-memory-benchmark">Benchmarks</a> ·
     <a href="#screenshots">Screenshots</a> ·
     <a href="#features">Features</a> ·
-    <a href="#quick-start">Quick Start</a> ·
     <a href="#roadmap--what-still-needs-work">Roadmap</a> ·
     <a href="#security--encryption">Security</a>
   </p>
