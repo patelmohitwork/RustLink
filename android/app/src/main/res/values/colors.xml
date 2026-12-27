@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light theme tokens matching Stitch tailwind-config -->
+    <color name="rl_bg">#F9F9FF</color>
+    <color name="rl_surface_lowest">#FFFFFF</color>
+    <color name="rl_surface_low">#F2F3FD</color>
+    <color name="rl_card">#ECEDF8</color>
+    <color name="rl_card_high">#E6E8F2</color>
+    <color name="rl_card_highest">#E0E2EC</color>
+    <color name="rl_border">#C1C6D6</color>
+    <color name="rl_primary">#0059BA</color>
+    <color name="rl_primary_soft">#1F0059BA</color>
+    <color name="rl_primary_border">#660059BA</color>
+    <color name="rl_on_primary">#FFFFFF</color>
+    <color name="rl_text">#181C23</color>
+    <color name="rl_text_muted">#414754</color>
+    <color name="rl_text_dim">#727785</color>
+    <color name="rl_success">#16A34A</color>
+    <color name="rl_success_soft">#2216A34A</color>
+    <color name="rl_warning">#D97706</color>
+    <color name="rl_error">#BA1A1A</color>
+    <color name="rl_launcher_bg">#09080E</color>
+</resources>

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
+<title>RustLink Companion (Encrypted)</title>
+<style>
+  :root {
+    --bg: #09090b; --card: #101014; --elev: #16161b; --border: #27272f;
+    --text: #f4f4f5; --muted: #a1a1aa; --accent: #acc7ff; --on-accent: #002f68;
+    --ok: #22c55e; --err: #f87171;
+  }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 16px; max-width: 520px; margin-inline: auto; }
+  h1 { font-size: 22px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  input {
+    width: 100%; background: var(--elev); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; font-size: 14px; margin: 6px 0;
+  }
+  button {
+    background: var(--accent); color: var(--on-accent); border: 0; border-radius: 10px;
+    padding: 10px 14px; font-weight: 600; font-size: 14px; cursor: pointer;
+  }
+  button.sec { background: var(--elev); color: var(--text); border: 1px solid var(--border); }
+  .pill { display: inline-block; padding: 3px 9px; border-radius: 99px; font-size: 12px; background: var(--elev); color: var(--accent); }
+  .ok { color: var(--ok); }
+  .err { color: var(--err); }
+  .mono { font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted); word-break: break-all; }
+  .log { max-height: 160px; overflow-y: auto; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+  <h1>RustLink Companion</h1>
+  <div class="sub">Encrypted HTTPS/WSS bridge &mdash; <span id="status" class="pill">Not paired</span></div>
+
+  <div id="pairCard" class="card">
+    <h3 style="margin:0 0 6px">Pair securely with PC</h3>
+    <div id="fpBox" class="mono" style="margin-bottom:6px">Checking TLS fingerprint...</div>
+    <div id="btBox" class="mono hide" style="margin-bottom:6px"></div>
+    <div id="probeCard" style="background:var(--elev);border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px">
+      <div class="row" style="justify-content:space-between;margin-bottom:4px">
+        <strong style="font-size:12px">Connection order (LAN → Wi-Fi → Tailscale/VPN)</strong>
+        <button class="sec" style="padding:4px 8px;font-size:11px" onclick="probeEndpointsSequential()">Re-check IPs</button>
+      </div>
+      <div id="probeList" class="mono"></div>
+      <div id="probeNote" style="font-size:11px;color:var(--muted);margin-top:4px"></div>
+    </div>
+    <input id="devName" placeholder="Phone name (e.g. My Pixel)" />
+    <input id="devModel" placeholder="Model (e.g. Pixel 9)" />
+    <input id="pinInput" placeholder="6-digit PIN from RustLink" inputmode="numeric" />
+    <button onclick="pair()">Connect over TLS</button>
+    <div id="pairErr" class="err" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
+  <div id="mainApp" class="hide">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Device Status</strong>
+        <button class="sec" onclick="sendStatus()">Update</button>
+      </div>
+      <div class="row">
+        <input id="battery" type="number" min="0" max="100" value="88" />
+        <label style="font-size:13px;white-space:nowrap"><input id="charging" type="checkbox" style="width:auto" /> Charging</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 4px">Send Text Message</h3>
+      <input id="msgSender" placeholder="From / thread name" value="Me (Phone)" />
+      <input id="msgBody" placeholder="Message text..." />
+      <button onclick="sendMsg()">Send encrypted</button>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 4px">Push Notification / URL / Call</h3>
+      <input id="nApp" placeholder="App (e.g. WhatsApp)" value="WhatsApp" />
+      <input id="nTitle" placeholder="Title" value="Alex" />
+      <input id="nBody" placeholder="Body or URL" value="Ping over TLS!" />
+      <div class="row">
+        <button onclick="sendNotif()">Notification</button>
+        <button class="sec" onclick="sendUrl()">Share URL</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 4px">Send / Receive Files</h3>
+      <input id="filePick" type="file" />
+      <div class="row">
+        <button onclick="uploadFile()">Upload to PC</button>
+        <button class="sec" onclick="loadIncoming()">Check PC Files</button>
+      </div>
+      <div id="uploadMsg" style="font-size:12px;margin-top:6px"></div>
+      <div id="pcFiles" class="log"></div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin:0 0 4px">Clipboard &amp; Media</h3>
+      <input id="clipInput" placeholder="Text to send to PC clipboard" />
+      <div class="row">
+        <button onclick="sendClip()">Sync Clipboard</button>
+        <button class="sec" onclick="sendAudio()">Push Track</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>Encrypted Events from PC</strong>
+      <div id="log" class="log"></div>
+    </div>
+  </div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const KIND_ORDER = { lan: 0, wifi: 1, ts: 2, tailscale: 2, vpn: 3, other: 4 };
+const KIND_LABEL = { lan: "LAN", wifi: "Wi-Fi", ts: "Tailscale", tailscale: "Tailscale", vpn: "VPN", other: "Other" };
+
+function decodeB64UrlJson(b64) {
+  try {
+    let s = b64.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    return JSON.parse(atob(s));
+  } catch { return null; }
+}
+
+const rawPayload = params.get("p") ? decodeB64UrlJson(params.get("p")) : null;
+let token = (rawPayload && rawPayload.tok) || params.get("token") || "";
+let expectedFpHex = (rawPayload && rawPayload.fp ? rawPayload.fp.toLowerCase() : "");
+let targetPort = (rawPayload && rawPayload.port) || location.port || "37842";
+let candidates = [];
+let activeBase = location.origin;
+let ws = null;
+
+if (rawPayload && rawPayload.pin) {
+  document.getElementById("pinInput").value = rawPayload.pin;
+} else if (params.get("pin")) {
+  document.getElementById("pinInput").value = params.get("pin");
+}
+
+if (rawPayload && rawPayload.bt) {
+  const bt = document.getElementById("btBox");
+  bt.textContent = "PC Bluetooth MAC (app fallback): " + rawPayload.bt;
+  bt.classList.remove("hide");
+}
+
+if (rawPayload && Array.isArray(rawPayload.addrs) && rawPayload.addrs.length) {
+  candidates = rawPayload.addrs
+    .map(a => ({ k: (a.k || "other").toLowerCase(), i: a.i }))
+    .filter(a => !!a.i)
+    .sort((a, b) => (KIND_ORDER[a.k] ?? 9) - (KIND_ORDER[b.k] ?? 9));
+}
+
+function renderProbeList(statuses) {
+  const box = document.getElementById("probeList");
+  box.innerHTML = "";
+  if (!candidates.length) {
+    box.textContent = "Current host: " + location.host;
+    return;
+  }
+  candidates.forEach((c, idx) => {
+    const row = document.createElement("div");
+    const st = statuses[idx] || "pending";
+    const col = st === "reachable" ? "var(--ok)" : st === "checking" ? "var(--accent)" : st === "unreachable" ? "var(--err)" : "var(--muted)";
+    row.style.color = col;
+    row.textContent = `${idx + 1}. ${KIND_LABEL[c.k] || c.k} (${c.i}:${targetPort}) — ${st}`;
+    box.appendChild(row);
+  });
+}
+
+async function fetchInfoWithTimeout(baseUrl, timeoutMs) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${baseUrl}/api/info`, { signal: ctrl.signal, cache: "no-store" });
+    if (!r.ok) return null;
+    const d = await r.json();
+    if (expectedFpHex && d.cert_fingerprint_hex && d.cert_fingerprint_hex.toLowerCase() !== expectedFpHex) {
+      return { mismatch: true };
+    }
+    return d;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function probeEndpointsSequential() {
+  const note = document.getElementById("probeNote");
+  const statuses = candidates.map(() => "pending");
+  renderProbeList(statuses);
+
+  if (!candidates.length) {
+    const d = await fetchInfoWithTimeout(location.origin, 2500);
+    if (d && !d.mismatch) {
+      document.getElementById("fpBox").textContent = "TLS SHA-256: " + (d.cert_fingerprint_sha256 || "").slice(0, 35) + "...";
+      if (d.bt_mac) {
+        const bt = document.getElementById("btBox");
+        bt.textContent = "PC Bluetooth MAC (app fallback): " + d.bt_mac;
+        bt.classList.remove("hide");
+      }
+      if (Array.isArray(d.endpoints) && d.endpoints.length) {
+        candidates = d.endpoints
+          .map(e => ({ k: (e.kind || "other").toLowerCase(), i: e.ip }))
+          .sort((a, b) => (KIND_ORDER[a.k] ?? 9) - (KIND_ORDER[b.k] ?? 9));
+        renderProbeList(candidates.map(c => (c.i === location.hostname ? "reachable" : "standby")));
+      }
+    }
+    return;
+  }
+
+  note.textContent = "Probing endpoints sequentially...";
+  let winner = null;
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const c = candidates[idx];
+    const base = `https://${c.i}:${targetPort}`;
+    statuses[idx] = "checking";
+    renderProbeList(statuses);
+    const timeout = (c.k === "lan" || c.k === "wifi") ? 1600 : 2600;
+    const res = await fetchInfoWithTimeout(base, timeout);
+    if (res && res.mismatch) {
+      statuses[idx] = "fingerprint mismatch";
+      renderProbeList(statuses);
+      continue;
+    }
+    if (res) {
+      statuses[idx] = "reachable";
+      renderProbeList(statuses);
+      winner = { c, base, res };
+      document.getElementById("fpBox").textContent = "TLS SHA-256: " + (res.cert_fingerprint_sha256 || "").slice(0, 35) + "... (verified)";
+      break; // strict sequential priority: stop on first reachable match
+    }
+    statuses[idx] = "unreachable";
+    renderProbeList(statuses);
+  }
+
+  if (winner) {
+    activeBase = winner.base;
+    if (winner.c.i !== location.hostname && !params.get("probed")) {
+      note.textContent = `Switching to higher-priority ${KIND_LABEL[winner.c.k] || winner.c.k} (${winner.c.i})...`;
+      const next = new URL(location.href);
+      next.hostname = winner.c.i;
+      next.port = String(targetPort);
+      next.searchParams.set("probed", "1");
+      location.replace(next.toString());
+      return;
+    }
+    note.textContent = `Selected ${KIND_LABEL[winner.c.k] || winner.c.k}: ${winner.c.i}`;
+  } else {
+    note.textContent = "Could not reach alternate IPs from browser (accept self-signed cert on target IP or use the RustLink Android app).";
+  }
+}
+
+if (expectedFpHex) {
+  document.getElementById("fpBox").textContent = "Pinned TLS SHA-256: " + expectedFpHex.slice(0, 24).toUpperCase() + "...";
+}
+probeEndpointsSequential();
+
+function log(t) {
+  const el = document.getElementById("log");
+  const d = document.createElement("div");
+  d.textContent = new Date().toLocaleTimeString() + " — " + t;
+  el.prepend(d);
+}
+
+async function pair() {
+  const pin = document.getElementById("pinInput").value.trim();
+  const name = document.getElementById("devName").value.trim() || "My Phone";
+  const model = document.getElementById("devModel").value.trim() || "Smartphone";
+  const battery = parseInt(document.getElementById("battery").value || "88", 10);
+  const charging = document.getElementById("charging").checked;
+  const r = await fetch("/api/pair", {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ pin, token, name, model, os_version: navigator.userAgent.includes("iPhone") ? "iOS" : "Android", battery_percent: battery, charging })
+  });
+  const data = await r.json();
+  if (!r.ok) {
+    document.getElementById("pairErr").textContent = data.error || "Pairing failed";
+    return;
+  }
+  token = data.token;
+  document.getElementById("pairCard").classList.add("hide");
+  document.getElementById("mainApp").classList.remove("hide");
+  const st = document.getElementById("status");
+  st.textContent = "Connected (TLS)";
+  st.className = "pill ok";
+  connectWs();
+  loadIncoming();
+}
+
+function connectWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ws.onopen = () => log("WSS encrypted tunnel connected");
+  ws.onmessage = (ev) => {
+    try {
+      const m = JSON.parse(ev.data);
+      log("PC: " + JSON.stringify(m));
+      if (m.type === "file_available") loadIncoming();
+    } catch { log(ev.data); }
+  };
+  ws.onclose = () => {
+    const st = document.getElementById("status");
+    st.textContent = "Disconnected";
+    st.className = "pill err";
+    log("Disconnected");
+  };
+}
+
+function send(obj) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+}
+function sendStatus() {
+  send({ type: "status", battery_percent: parseInt(document.getElementById("battery").value || "88", 10), charging: document.getElementById("charging").checked, wifi_connected: true });
+  log("Sent battery status");
+}
+function sendMsg() {
+  const body = document.getElementById("msgBody").value.trim();
+  if (!body) return;
+  send({ type: "message", sender: document.getElementById("msgSender").value.trim() || "Phone", body });
+  document.getElementById("msgBody").value = "";
+  log("Sent encrypted message");
+}
+function sendNotif() {
+  send({ type: "notification", app_name: document.getElementById("nApp").value.trim() || "App", title: document.getElementById("nTitle").value.trim() || "Notification", body: document.getElementById("nBody").value.trim() || "" });
+  log("Sent notification");
+}
+function sendUrl() {
+  const u = document.getElementById("nBody").value.trim();
+  send({ type: "browser_url", title: document.getElementById("nTitle").value.trim() || u, url: u });
+  log("Shared URL");
+}
+function sendClip() {
+  const text = document.getElementById("clipInput").value;
+  if (!text) return;
+  send({ type: "clipboard", text });
+  log("Synced clipboard to PC");
+}
+function sendAudio() {
+  send({ type: "audio", active: true, playing: true, source_app: "Music", title: "Track from Phone", artist: "Connected Device" });
+  log("Sent audio session");
+}
+async function uploadFile() {
+  const f = document.getElementById("filePick").files[0];
+  if (!f) return;
+  const fd = new FormData();
+  fd.append("file", f);
+  const r = await fetch(`/api/upload?token=${encodeURIComponent(token)}`, { method: "POST", body: fd });
+  const data = await r.json();
+  document.getElementById("uploadMsg").textContent = r.ok ? ("Uploaded: " + data.filename + " (SHA-256 ok)") : (data.error || "Upload failed");
+  if (r.ok) log("Uploaded " + data.filename);
+}
+async function loadIncoming() {
+  const r = await fetch("/api/files", { headers: { "Authorization": "Bearer " + token } });
+  if (!r.ok) return;
+  const data = await r.json();
+  const box = document.getElementById("pcFiles");
+  box.innerHTML = "";
+  for (const f of (data.files || [])) {
+    const a = document.createElement("a");
+    a.href = `/api/files/${encodeURIComponent(f.id)}?token=${encodeURIComponent(token)}`;
+    a.textContent = `Download: ${f.filename} (${f.size_bytes} B)`;
+    a.style.display = "block";
+    a.style.color = "#acc7ff";
+    a.style.margin = "4px 0";
+    box.appendChild(a);
+  }
+}
+</script>
+</body>
+</html>

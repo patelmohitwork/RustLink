@@ -1,0 +1,1088 @@
+package io.rustlink.companion.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import io.rustlink.companion.R
+import io.rustlink.companion.RustLinkApp
+import io.rustlink.companion.databinding.ActivityMainBinding
+import io.rustlink.companion.model.ConnectionUiState
+import io.rustlink.companion.model.EndpointKind
+import io.rustlink.companion.model.MobileSettings
+import io.rustlink.companion.model.NetworkEndpoint
+import io.rustlink.companion.model.PairedPc
+import io.rustlink.companion.model.PairingPayload
+import io.rustlink.companion.model.ThemeMode
+import io.rustlink.companion.model.TransferKind
+import io.rustlink.companion.model.TransferRecord
+import io.rustlink.companion.net.EndpointProber
+import io.rustlink.companion.net.RustLinkClient
+import io.rustlink.companion.security.SecureStore
+import io.rustlink.companion.service.RustLinkSyncService
+import io.rustlink.companion.util.AppUtils
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.UUID
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var b: ActivityMainBinding
+    private lateinit var store: SecureStore
+    private var settings = MobileSettings()
+    private var qrScanner: QrScannerController? = null
+
+    private enum class Screen { DEVICES, SHARE, PERMISSIONS, QR, SETTINGS }
+    private var activeScreen = Screen.DEVICES
+
+    private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) uploadSelectedUri(uri, TransferKind.FILE)
+    }
+
+    private val pickPhotoLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) uploadSelectedUri(uri, TransferKind.PHOTO)
+    }
+
+    private val pickQrImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            b.txtQrStatusPill.text = "Scanning image…"
+            QrScannerController.decodeQrFromUri(this, uri) { decoded, err ->
+                runOnUiThread {
+                    if (decoded != null) {
+                        b.txtQrStatusPill.text = "QR decoded"
+                        handleScannedPayload(decoded)
+                    } else {
+                        b.txtQrStatusPill.text = "Scanner ready"
+                        toast(err ?: "No QR code found in that image")
+                    }
+                }
+            }
+        }
+    }
+
+    private val camPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startCameraScanner() else toast("Camera permission denied — paste URL or scan QR image instead")
+    }
+
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refreshPermissionBadges()
+    }
+
+    private val multiPermLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        refreshPermissionBadges()
+        RustLinkSyncService.requestSyncNow()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        // Proper Android 15 edge-to-edge safe-area insets for status & gesture bars
+        ViewCompat.setOnApplyWindowInsetsListener(b.rootContainer) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        val isNight = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        WindowInsetsControllerCompat(window, b.root).apply {
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
+        }
+        store = (application as RustLinkApp).store
+        settings = store.loadSettings()
+
+        b.txtDeviceModel.text = Build.MODEL
+        bindHeaderAndNav()
+        bindDevicesPanel()
+        bindSharePanel()
+        bindPermissionsPanel()
+        bindQrPanel()
+        bindSettingsPanel()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        if (store.getActivePc() != null) {
+            RustLinkSyncService.start(this)
+        }
+
+        observeSyncState()
+        refreshPairedPcsList()
+        refreshTransfersList()
+        refreshPermissionBadges()
+        handleIncomingIntent(intent)
+        showScreen(Screen.DEVICES)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionBadges()
+        val st = RustLinkSyncService.state.value
+        if (store.getActivePc() != null && !st.connected && !st.connecting) {
+            RustLinkSyncService.start(this)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopCameraScanner()
+    }
+
+    override fun onDestroy() {
+        qrScanner?.release()
+        qrScanner = null
+        super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.dataString?.let {
+                    showScreen(Screen.QR)
+                    handleScannedPayload(it)
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                showScreen(Screen.SHARE)
+                if (uri != null) {
+                    val mime = intent.type.orEmpty()
+                    uploadSelectedUri(uri, if (mime.startsWith("image/")) TransferKind.PHOTO else TransferKind.FILE)
+                } else if (!text.isNullOrBlank()) {
+                    if (text.startsWith("http://") || text.startsWith("https://")) {
+                        if (RustLinkSyncService.shareUrl(text)) {
+                            recordUrlTransfer(text)
+                            toast("Shared URL to PC")
+                        } else {
+                            toast("Connect to a PC first")
+                        }
+                    } else {
+                        RustLinkSyncService.pushClipboard(this, text)
+                        toast("Pushed shared text to PC clipboard")
+                    }
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }.orEmpty()
+                showScreen(Screen.SHARE)
+                if (uris.isNotEmpty()) {
+                    val mime = intent.type.orEmpty()
+                    val kind = if (mime.startsWith("image/")) TransferKind.PHOTO else TransferKind.FILE
+                    toast("Sharing ${uris.size} item${if (uris.size == 1) "" else "s"} to PC…")
+                    for (uri in uris) {
+                        uploadSelectedUri(uri, kind)
+                    }
+                } else {
+                    toast("No files found in share request")
+                }
+            }
+        }
+    }
+
+    private fun bindHeaderAndNav() {
+        b.btnHeaderQr.setOnClickListener { showScreen(Screen.QR) }
+        b.btnHeaderSettings.setOnClickListener { showScreen(Screen.SETTINGS) }
+        b.navDevices.setOnClickListener { showScreen(Screen.DEVICES) }
+        b.navShare.setOnClickListener { showScreen(Screen.SHARE) }
+        b.navPermissions.setOnClickListener { showScreen(Screen.PERMISSIONS) }
+        b.btnQrBack.setOnClickListener { showScreen(Screen.DEVICES) }
+        b.btnSettingsBack.setOnClickListener { showScreen(Screen.DEVICES) }
+    }
+
+    private fun showScreen(screen: Screen) {
+        if (screen != Screen.QR) stopCameraScanner()
+        activeScreen = screen
+
+        b.panelDevices.visibility = if (screen == Screen.DEVICES) View.VISIBLE else View.GONE
+        b.panelShare.visibility = if (screen == Screen.SHARE) View.VISIBLE else View.GONE
+        b.panelPermissions.visibility = if (screen == Screen.PERMISSIONS) View.VISIBLE else View.GONE
+        b.panelQr.visibility = if (screen == Screen.QR) View.VISIBLE else View.GONE
+        b.panelSettings.visibility = if (screen == Screen.SETTINGS) View.VISIBLE else View.GONE
+
+        val primary = ContextCompat.getColor(this, R.color.rl_primary)
+        val muted = ContextCompat.getColor(this, R.color.rl_text_muted)
+        val onPrimary = ContextCompat.getColor(this, R.color.rl_on_primary)
+
+        // Header icons
+        val qrActive = screen == Screen.QR
+        b.btnHeaderQr.setBackgroundResource(if (qrActive) R.drawable.bg_btn_primary else R.drawable.bg_card)
+        b.iconHeaderQr.imageTintList = ColorStateList.valueOf(if (qrActive) onPrimary else muted)
+
+        val setActive = screen == Screen.SETTINGS
+        b.btnHeaderSettings.setBackgroundResource(if (setActive) R.drawable.bg_btn_primary else R.drawable.bg_card)
+        b.iconHeaderSettings.imageTintList = ColorStateList.valueOf(if (setActive) onPrimary else muted)
+
+        // Bottom nav active pills
+        styleTab(b.navDevices, b.navDevicesIcon, b.navDevicesLabel, screen == Screen.DEVICES, primary, muted)
+        styleTab(b.navShare, b.navShareIcon, b.navShareLabel, screen == Screen.SHARE, primary, muted)
+        styleTab(b.navPermissions, b.navPermissionsIcon, b.navPermissionsLabel, screen == Screen.PERMISSIONS, primary, muted)
+    }
+
+    private fun styleTab(wrap: View, icon: ImageView, label: TextView, active: Boolean, primary: Int, muted: Int) {
+        wrap.setBackgroundResource(if (active) R.drawable.bg_nav_active else 0)
+        icon.imageTintList = ColorStateList.valueOf(if (active) primary else muted)
+        label.setTextColor(if (active) primary else muted)
+    }
+
+    private fun bindDevicesPanel() {
+        b.btnHeroSendFile.setOnClickListener {
+            showScreen(Screen.SHARE)
+            pickFileLauncher.launch(arrayOf("*/*"))
+        }
+        b.btnHeroRingPc.setOnClickListener {
+            if (RustLinkSyncService.ringPc()) {
+                toast("Ringing PC…")
+            } else {
+                toast("Connect to your PC first")
+            }
+        }
+        b.btnHeroReconnect.setOnClickListener {
+            if (store.getActivePc() != null) {
+                RustLinkSyncService.start(this, reconnect = true)
+                toast("Refreshing connection…")
+            } else {
+                showScreen(Screen.QR)
+            }
+        }
+
+        b.tileClipboard.setOnClickListener {
+            settings = settings.copy(clipboardSync = !settings.clipboardSync)
+            store.saveSettings(settings)
+            updateClipboardTile()
+        }
+        updateClipboardTile()
+
+        b.tileHotspot.setOnClickListener { AppUtils.openHotspotSettings(this) }
+
+        b.tileRemoteInput.setOnClickListener {
+            val input = EditText(this).apply {
+                hint = "Type message to send to PC"
+                setPadding(40, 32, 40, 32)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Send message to PC")
+                .setView(input)
+                .setPositiveButton("Send") { _, _ ->
+                    val body = input.text.toString().trim()
+                    if (body.isNotEmpty()) {
+                        val ok = RustLinkSyncService.sendEvent(
+                            JSONObject()
+                                .put("type", "message")
+                                .put("sender", Build.MODEL)
+                                .put("body", body)
+                        )
+                        toast(if (ok) "Sent encrypted message" else "Not connected to PC")
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        b.tileNowPlaying.setOnClickListener {
+            val np = io.rustlink.companion.sync.PhoneDataSync.queryNowPlaying(this)
+            if (np != null) {
+                val ok = RustLinkSyncService.sendEvent(np)
+                toast(if (ok) "Synced now playing to PC" else "Not connected to PC")
+            } else {
+                RustLinkSyncService.requestSyncNow()
+                toast("No active media session — grant Notification Access if music is playing")
+            }
+        }
+    }
+
+    private fun updateClipboardTile() {
+        val on = settings.clipboardSync
+        b.tileClipboard.setBackgroundResource(if (on) R.drawable.bg_card_active else R.drawable.bg_card)
+        b.txtTileClipboardState.text = if (on) "On" else "Off"
+        val col = ContextCompat.getColor(this, if (on) R.color.rl_primary else R.color.rl_text_muted)
+        b.txtTileClipboardState.setTextColor(col)
+        b.iconTileClipboard.imageTintList = ColorStateList.valueOf(col)
+        if (b.swClipAutoSync.isChecked != on) {
+            b.swClipAutoSync.isChecked = on
+        }
+    }
+
+    private fun bindSharePanel() {
+        b.swClipAutoSync.isChecked = settings.clipboardSync
+        b.swClipAutoSync.setOnCheckedChangeListener { _, checked ->
+            if (settings.clipboardSync != checked) {
+                settings = settings.copy(clipboardSync = checked)
+                store.saveSettings(settings)
+                updateClipboardTile()
+                toast(if (checked) "Clipboard auto-sync enabled" else "Clipboard auto-sync paused")
+            }
+        }
+        b.btnCopyClip.setOnClickListener {
+            val txt = b.txtClipBody.text.toString()
+            AppUtils.setClipboardText(this, txt)
+            b.txtCopyClip.text = "Copied"
+            b.txtCopyClip.postDelayed({ b.txtCopyClip.text = "Copy text" }, 1400)
+        }
+        b.btnPushClip.setOnClickListener {
+            val clip = AppUtils.getClipboardText(this)
+            if (clip.isBlank()) {
+                toast("Phone clipboard is empty")
+                return@setOnClickListener
+            }
+            val ok = RustLinkSyncService.pushClipboard(this, clip)
+            b.txtPushClip.text = if (ok) "Pushed!" else "Offline"
+            b.txtPushClip.postDelayed({ b.txtPushClip.text = "Push mine" }, 1400)
+        }
+        b.btnSendFile.setOnClickListener { pickFileLauncher.launch(arrayOf("*/*")) }
+        b.btnSendPhoto.setOnClickListener { pickPhotoLauncher.launch("image/*") }
+        b.btnSendUrl.setOnClickListener {
+            val input = EditText(this).apply {
+                hint = "https://example.com"
+                setText(AppUtils.getClipboardText(this@MainActivity).takeIf { it.startsWith("http") }.orEmpty())
+                setPadding(40, 32, 40, 32)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Share Web URL to PC")
+                .setView(input)
+                .setPositiveButton("Send") { _, _ ->
+                    val url = input.text.toString().trim()
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        if (RustLinkSyncService.shareUrl(url)) {
+                            recordUrlTransfer(url)
+                            toast("URL sent to PC")
+                        } else {
+                            toast("Connect to a PC first")
+                        }
+                    } else {
+                        toast("Enter a valid http/https URL")
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun bindPermissionsPanel() {
+        b.swNotifMirror.isChecked = settings.notificationMirror
+        b.swMessages.isChecked = settings.messagesMms
+        b.swCalls.isChecked = settings.callsBluetooth
+        b.swPhotos.isChecked = settings.cameraRollPhotos
+        b.swApps.isChecked = settings.appStreaming
+
+        b.swNotifMirror.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(notificationMirror = checked)
+            store.saveSettings(settings)
+            if (checked && !AppUtils.isNotificationListenerGranted(this)) {
+                AppUtils.openNotificationListenerSettings(this)
+            }
+            refreshPermissionBadges()
+        }
+        b.swMessages.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(messagesMms = checked); store.saveSettings(settings)
+            if (checked) {
+                multiPermLauncher.launch(arrayOf(
+                    Manifest.permission.READ_SMS,
+                    Manifest.permission.SEND_SMS,
+                    Manifest.permission.READ_CONTACTS
+                ))
+            }
+        }
+        b.swCalls.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(callsBluetooth = checked); store.saveSettings(settings)
+            if (checked) {
+                multiPermLauncher.launch(arrayOf(
+                    Manifest.permission.READ_CALL_LOG,
+                    Manifest.permission.READ_PHONE_STATE,
+                    Manifest.permission.CALL_PHONE,
+                    Manifest.permission.ANSWER_PHONE_CALLS,
+                    Manifest.permission.READ_CONTACTS
+                ))
+            }
+        }
+        b.swPhotos.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(cameraRollPhotos = checked); store.saveSettings(settings)
+            if (checked) {
+                val p = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Manifest.permission.READ_MEDIA_IMAGES
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                multiPermLauncher.launch(arrayOf(p))
+            }
+        }
+        b.swApps.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(appStreaming = checked); store.saveSettings(settings)
+            if (checked) RustLinkSyncService.requestSyncNow()
+        }
+        b.rowBatteryOpt.setOnClickListener {
+            if (!AppUtils.isBatteryUnrestricted(this)) {
+                AppUtils.requestIgnoreBatteryOptimizations(this)
+            } else {
+                toast("Battery optimization already disabled")
+            }
+        }
+        b.rowOpenAppSettings.setOnClickListener {
+            AppUtils.openAppDetailsSettings(this)
+        }
+        b.btnGrantAllPerms.setOnClickListener {
+            val missingRuntime = buildPermissionItems()
+                .filter { !it.granted && it.runtimePermission != null }
+                .mapNotNull { it.runtimePermission }
+                .distinct()
+            if (missingRuntime.isNotEmpty()) {
+                multiPermLauncher.launch(missingRuntime.toTypedArray())
+            } else {
+                val nextSpecial = buildPermissionItems().firstOrNull { !it.granted }
+                if (nextSpecial != null) {
+                    toast("Enable ${nextSpecial.title}")
+                    nextSpecial.onRequest()
+                } else {
+                    toast("All permissions are granted!")
+                }
+            }
+        }
+    }
+
+    private data class PermissionEntry(
+        val iconRes: Int,
+        val title: String,
+        val description: String,
+        val granted: Boolean,
+        val runtimePermission: String? = null,
+        val onRequest: () -> Unit
+    )
+
+    private fun hasPerm(perm: String): Boolean =
+        ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+
+    private fun buildPermissionItems(): List<PermissionEntry> {
+        val list = mutableListOf<PermissionEntry>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(
+                PermissionEntry(
+                    iconRes = R.drawable.ic_bell,
+                    title = "Post notifications",
+                    description = "Alerts, received files, and tap-to-call prompts",
+                    granted = hasPerm(Manifest.permission.POST_NOTIFICATIONS),
+                    runtimePermission = Manifest.permission.POST_NOTIFICATIONS,
+                    onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) }
+                )
+            )
+        }
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_bell,
+                title = "Notification access",
+                description = "Mirror phone notifications & PC quick-reply",
+                granted = AppUtils.isNotificationListenerGranted(this),
+                onRequest = { AppUtils.openNotificationListenerSettings(this) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_shield,
+                title = "Do Not Disturb control",
+                description = "Sync DND & ringer mode toggles from PC",
+                granted = AppUtils.isDndPolicyGranted(this),
+                onRequest = { AppUtils.openDndPolicySettings(this) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_chat,
+                title = "Read SMS",
+                description = "Sync messages & restore Android 15 redacted alerts",
+                granted = hasPerm(Manifest.permission.READ_SMS),
+                runtimePermission = Manifest.permission.READ_SMS,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.READ_SMS)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_send,
+                title = "Send SMS",
+                description = "Send and reply to text messages from PC",
+                granted = hasPerm(Manifest.permission.SEND_SMS),
+                runtimePermission = Manifest.permission.SEND_SMS,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.SEND_SMS)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_smartphone,
+                title = "Contacts",
+                description = "Resolve sender and caller names",
+                granted = hasPerm(Manifest.permission.READ_CONTACTS),
+                runtimePermission = Manifest.permission.READ_CONTACTS,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_call,
+                title = "Call log",
+                description = "Sync recent incoming, outgoing, and missed calls",
+                granted = hasPerm(Manifest.permission.READ_CALL_LOG),
+                runtimePermission = Manifest.permission.READ_CALL_LOG,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_call,
+                title = "Phone state",
+                description = "Detect live incoming and active calls",
+                granted = hasPerm(Manifest.permission.READ_PHONE_STATE),
+                runtimePermission = Manifest.permission.READ_PHONE_STATE,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.READ_PHONE_STATE)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_call,
+                title = "Make phone calls",
+                description = "Start real phone calls directly from PC",
+                granted = hasPerm(Manifest.permission.CALL_PHONE),
+                runtimePermission = Manifest.permission.CALL_PHONE,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_call,
+                title = "Answer / end calls",
+                description = "Hang up or answer calls from PC",
+                granted = hasPerm(Manifest.permission.ANSWER_PHONE_CALLS),
+                runtimePermission = Manifest.permission.ANSWER_PHONE_CALLS,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS)) }
+            )
+        )
+        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_photo,
+                title = "Photos & media",
+                description = "Sync recent camera roll photos to PC",
+                granted = hasPerm(mediaPerm),
+                runtimePermission = mediaPerm,
+                onRequest = { multiPermLauncher.launch(arrayOf(mediaPerm)) }
+            )
+        )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_qr,
+                title = "Camera",
+                description = "Scan pairing QR codes shown on PC",
+                granted = hasPerm(Manifest.permission.CAMERA),
+                runtimePermission = Manifest.permission.CAMERA,
+                onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.CAMERA)) }
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(
+                PermissionEntry(
+                    iconRes = R.drawable.ic_link,
+                    title = "Nearby devices (Bluetooth)",
+                    description = "Discover PC's new IP over Bluetooth when networks change",
+                    granted = hasPerm(Manifest.permission.BLUETOOTH_CONNECT),
+                    runtimePermission = Manifest.permission.BLUETOOTH_CONNECT,
+                    onRequest = { multiPermLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) }
+                )
+            )
+        }
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_battery,
+                title = "Unrestricted battery",
+                description = "Prevent Android from pausing background sync",
+                granted = AppUtils.isBatteryUnrestricted(this),
+                onRequest = { AppUtils.requestIgnoreBatteryOptimizations(this) }
+            )
+        )
+        return list
+    }
+
+    private fun refreshPermissionBadges() {
+        val items = buildPermissionItems()
+        val grantedCount = items.count { it.granted }
+        val totalCount = items.size
+        val notifOk = AppUtils.isNotificationListenerGranted(this)
+        val battOk = AppUtils.isBatteryUnrestricted(this)
+
+        b.txtNotifPermSub.text = if (notifOk) {
+            "Forward phone alerts to desktop"
+        } else {
+            "Tap toggle to grant Notification Access"
+        }
+        b.txtBatterySub.text = if (battOk) {
+            "Unrestricted battery • Always connected"
+        } else {
+            "Tap to disable battery optimization"
+        }
+        b.txtBatteryPill.text = if (battOk) "Active" else "Optimize"
+        b.txtBatteryPill.setTextColor(
+            ContextCompat.getColor(this, if (battOk) R.color.rl_success else R.color.rl_warning)
+        )
+        b.txtPermBadge.text = if (grantedCount == totalCount) {
+            "All $totalCount granted"
+        } else {
+            "$grantedCount/$totalCount granted"
+        }
+        b.txtAllPermsHeader.text = "All permissions ($grantedCount/$totalCount)"
+        b.btnGrantAllPerms.visibility = if (grantedCount == totalCount) View.GONE else View.VISIBLE
+
+        b.allPermissionsContainer.removeAllViews()
+        val inf = LayoutInflater.from(this)
+        for (entry in items) {
+            val row = inf.inflate(R.layout.item_permission, b.allPermissionsContainer, false)
+            val icon = row.findViewById<ImageView>(R.id.permIcon)
+            icon.setImageResource(entry.iconRes)
+            icon.imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, if (entry.granted) R.color.rl_success else R.color.rl_primary)
+            )
+            row.findViewById<TextView>(R.id.permTitle).text = entry.title
+            row.findViewById<TextView>(R.id.permSub).text = entry.description
+            val pill = row.findViewById<TextView>(R.id.permAction)
+            if (entry.granted) {
+                pill.text = "Granted"
+                pill.setBackgroundResource(R.drawable.bg_pill_success)
+                pill.setTextColor(ContextCompat.getColor(this, R.color.rl_success))
+            } else {
+                pill.text = "Allow"
+                pill.setBackgroundResource(R.drawable.bg_btn_primary)
+                pill.setTextColor(ContextCompat.getColor(this, R.color.rl_on_primary))
+            }
+            val clickAction = {
+                if (entry.granted) {
+                    toast("${entry.title} is already granted")
+                } else {
+                    entry.onRequest()
+                }
+            }
+            row.setOnClickListener { clickAction() }
+            pill.setOnClickListener { clickAction() }
+            b.allPermissionsContainer.addView(row)
+        }
+    }
+
+    private fun bindQrPanel() {
+        b.btnStartCam.setOnClickListener {
+            if (qrScanner?.isRunning == true) {
+                stopCameraScanner()
+                return@setOnClickListener
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                startCameraScanner()
+            } else {
+                camPermLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+        b.btnPickQrImg.setOnClickListener { pickQrImageLauncher.launch("image/*") }
+        b.btnPairConnect.setOnClickListener {
+            val rawTarget = b.inputPairTarget.text.toString().trim()
+            val manualPin = b.inputPairPin.text.toString().trim()
+            if (rawTarget.isEmpty()) {
+                toast("Paste a hybrid QR URL or enter PC IP:37842")
+                return@setOnClickListener
+            }
+            val parsed = PairingPayload.parse(rawTarget) ?: run {
+                // Manual IP[:port] fallback
+                val parts = rawTarget.removePrefix("https://").removePrefix("http://").trimEnd('/').split(":")
+                val ip = parts[0].trim()
+                val port = parts.getOrNull(1)?.toIntOrNull() ?: 37842
+                PairingPayload(
+                    version = 2,
+                    port = port,
+                    pin = manualPin,
+                    token = "",
+                    fpHex = "",
+                    btMac = null,
+                    endpoints = listOf(NetworkEndpoint(EndpointKind.OTHER, "Manual", ip))
+                )
+            }
+            val finalPin = manualPin.ifEmpty { parsed.pin }
+            runPairFlow(parsed.copy(pin = finalPin))
+        }
+    }
+
+    private fun startCameraScanner() {
+        b.qrPlaceholder.visibility = View.GONE
+        b.qrPreview.visibility = View.VISIBLE
+        if (qrScanner == null) {
+            qrScanner = QrScannerController(
+                context = this,
+                lifecycleOwner = this,
+                previewView = b.qrPreview,
+                onDecoded = { decoded ->
+                    runOnUiThread {
+                        stopCameraScanner()
+                        handleScannedPayload(decoded)
+                    }
+                },
+                onError = { err ->
+                    runOnUiThread {
+                        stopCameraScanner()
+                        toast(err)
+                    }
+                }
+            )
+        }
+        qrScanner?.start()
+        b.btnStartCam.text = "Stop camera"
+        b.txtQrStatusPill.text = "Scanning…"
+    }
+
+    private fun stopCameraScanner() {
+        qrScanner?.stop()
+        b.qrPreview.visibility = View.GONE
+        b.qrPlaceholder.visibility = View.VISIBLE
+        b.btnStartCam.text = "Start camera"
+        b.txtQrStatusPill.text = "Scanner ready"
+    }
+
+    private fun handleScannedPayload(raw: String) {
+        val payload = PairingPayload.parse(raw)
+        if (payload == null) {
+            toast("Unrecognized QR code")
+            return
+        }
+        b.inputPairTarget.setText(raw)
+        if (payload.pin.isNotEmpty()) b.inputPairPin.setText(payload.pin)
+        runPairFlow(payload)
+    }
+
+    private fun runPairFlow(payload: PairingPayload) {
+        b.btnPairConnect.isEnabled = false
+        b.txtQrStatusPill.text = "Probing…"
+        lifecycleScope.launch {
+            val host = EndpointProber.probeSequential(
+                candidates = payload.endpoints,
+                port = payload.port,
+                expectedFpHex = payload.fpHex,
+                onProgress = { rows ->
+                    runOnUiThread {
+                        val sb = StringBuilder()
+                        rows.forEachIndexed { idx, r ->
+                            sb.append("${idx + 1}. ${r.endpoint.kind.label} (${r.endpoint.ip}:${payload.port}) — ${r.status}\n")
+                        }
+                        if (payload.btMac != null) sb.append("BT MAC: ${payload.btMac}")
+                        b.txtQrProbeLog.text = sb.toString().trim()
+                    }
+                }
+            )
+            if (host == null) {
+                b.btnPairConnect.isEnabled = true
+                b.txtQrStatusPill.text = "Unreachable"
+                toast("PC unreachable on all listed IPs")
+                return@launch
+            }
+            val (bat, chg) = AppUtils.getBatteryStatus(this@MainActivity)
+            val pairRes = RustLinkClient.pair(
+                host = host,
+                pin = payload.pin,
+                pairingToken = payload.token,
+                batteryPercent = bat,
+                charging = chg
+            )
+            b.btnPairConnect.isEnabled = true
+            pairRes.onSuccess { res ->
+                val pc = PairedPc(
+                    id = res.deviceId,
+                    name = "Desktop (${host.endpoint.ip})",
+                    port = host.port,
+                    deviceToken = res.token,
+                    fpHex = res.fpHex,
+                    fpColon = res.fpColon,
+                    btMac = host.btMac ?: payload.btMac,
+                    endpoints = host.serverEndpoints,
+                    lastIp = host.endpoint.ip,
+                    lastKind = host.endpoint.kind,
+                    lastConnectedMs = System.currentTimeMillis()
+                )
+                store.upsertPairedPc(pc)
+                refreshPairedPcsList()
+                RustLinkSyncService.start(this@MainActivity, reconnect = true)
+                b.txtQrStatusPill.text = "Paired"
+                toast("Paired securely over TLS!")
+                RustLinkSyncService.postActivityNotification(
+                    this@MainActivity,
+                    id = 2209,
+                    title = "Paired with PC",
+                    body = "${pc.name} connected securely over TLS",
+                    iconRes = R.drawable.ic_shield
+                )
+                showScreen(Screen.DEVICES)
+            }.onFailure { err ->
+                b.txtQrStatusPill.text = "Failed"
+                toast("Pairing failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun bindSettingsPanel() {
+        b.swBoot.isChecked = settings.startOnBoot
+        b.swWifiOnly.isChecked = settings.wifiOnlyMedia
+        b.swVibrate.isChecked = settings.vibrateOnRing
+
+        b.swBoot.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(startOnBoot = checked); store.saveSettings(settings)
+        }
+        b.swWifiOnly.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(wifiOnlyMedia = checked); store.saveSettings(settings)
+        }
+        b.swVibrate.setOnCheckedChangeListener { _, checked ->
+            settings = settings.copy(vibrateOnRing = checked); store.saveSettings(settings)
+        }
+
+        b.btnThemeLight.setOnClickListener { setThemeMode(ThemeMode.LIGHT) }
+        b.btnThemeDark.setOnClickListener { setThemeMode(ThemeMode.DARK) }
+        b.btnThemeSystem.setOnClickListener { setThemeMode(ThemeMode.SYSTEM) }
+        styleThemeButtons(settings.themeMode)
+
+        b.btnForgetPc.setOnClickListener {
+            val active = store.getActivePc() ?: return@setOnClickListener
+            store.removePairedPc(active.id)
+            refreshPairedPcsList()
+            RustLinkSyncService.start(this, reconnect = true)
+            toast("Unpaired ${active.name}")
+        }
+    }
+
+    private fun setThemeMode(mode: ThemeMode) {
+        settings = settings.copy(themeMode = mode)
+        store.saveSettings(settings)
+        styleThemeButtons(mode)
+        (application as RustLinkApp).applyTheme(mode)
+    }
+
+    private fun styleThemeButtons(mode: ThemeMode) {
+        val onPrimary = ContextCompat.getColor(this, R.color.rl_on_primary)
+        val muted = ContextCompat.getColor(this, R.color.rl_text_muted)
+        val buttons = listOf(
+            b.btnThemeLight to (mode == ThemeMode.LIGHT),
+            b.btnThemeDark to (mode == ThemeMode.DARK),
+            b.btnThemeSystem to (mode == ThemeMode.SYSTEM)
+        )
+        for ((tv, active) in buttons) {
+            tv.setBackgroundResource(if (active) R.drawable.bg_btn_primary else R.drawable.bg_btn_secondary)
+            tv.setTextColor(if (active) onPrimary else muted)
+        }
+    }
+
+    private fun observeSyncState() {
+        lifecycleScope.launch {
+            RustLinkSyncService.state.collectLatest { st -> renderConnectionState(st) }
+        }
+        lifecycleScope.launch {
+            RustLinkSyncService.transfersTick.collectLatest { refreshTransfersList() }
+        }
+    }
+
+    private fun renderConnectionState(st: ConnectionUiState) {
+        val dotRes = if (st.connected) R.drawable.dot_success else R.drawable.dot_warning
+        b.deviceReadyDot.setBackgroundResource(dotRes)
+        b.heroStatusDot.setBackgroundResource(dotRes)
+        b.shareStatusDot.setBackgroundResource(dotRes)
+
+        val hasPaired = store.getActivePc() != null
+        b.txtReadyBadge.text = when {
+            st.connected -> "${Build.MODEL.take(12)} Ready"
+            hasPaired && st.lastError != null -> "Auth error"
+            hasPaired -> "Reconnecting…"
+            else -> "Ready to pair"
+        }
+        b.txtSharePcBadge.text = if (st.connected) st.activePcName else "Not linked"
+        b.txtHeroPcName.text = st.activePcName
+        b.txtHeroStatus.text = st.statusText
+        b.btnHeroReconnect.visibility = if (!st.connected && hasPaired) View.VISIBLE else View.GONE
+        b.txtHeroReconnect.text = if (st.connecting) "Connecting…" else "Refresh connection"
+        b.txtHeroEndpoint.text = if (st.activeIpPort.isNotEmpty()) {
+            val btSuffix = st.activeBtMac?.let { "  •  BT $it" }.orEmpty()
+            "${st.activeIpPort}$btSuffix"
+        } else {
+            "LAN → Wi-Fi → Tailscale/VPN"
+        }
+
+        if (st.lastClipboard.isNotEmpty()) {
+            b.txtClipBody.text = st.lastClipboard
+            b.txtClipTime.text = AppUtils.relativeTime(st.lastClipboardMs)
+        }
+
+        if (st.nowPlayingTitle.isNotBlank()) {
+            b.txtMediaTitle.text = st.nowPlayingTitle
+        }
+
+        if (st.probeRows.isNotEmpty()) {
+            b.probeSummaryCard.visibility = View.VISIBLE
+            b.txtProbeSummary.text = st.probeRows.joinToString("\n") { r ->
+                "${r.endpoint.kind.label} (${r.endpoint.ip}) — ${r.status}"
+            }
+        } else {
+            b.probeSummaryCard.visibility = View.GONE
+        }
+
+        val activePc = store.getActivePc()
+        b.txtSecuritySummary.text = if (activePc != null) {
+            "Android Keystore AES-256-GCM token storage\nPinned TLS SHA-256: ${activePc.fpColon.take(35)}…\nBluetooth MAC: ${activePc.btMac ?: "none"}"
+        } else {
+            "Tokens encrypted with Android Keystore AES-256-GCM. TLS SHA-256 pinned on pairing."
+        }
+    }
+
+    private fun refreshPairedPcsList() {
+        b.otherPcsContainer.removeAllViews()
+        val activeId = store.getActivePcId()
+        val others = store.loadPairedPcs().filterNot { it.id == activeId }
+        b.txtNoOtherPcs.visibility = if (others.isEmpty()) View.VISIBLE else View.GONE
+        val inf = LayoutInflater.from(this)
+        for (pc in others) {
+            val row = inf.inflate(R.layout.item_paired_pc, b.otherPcsContainer, false)
+            row.findViewById<TextView>(R.id.pcName).text = pc.name
+            row.findViewById<TextView>(R.id.pcMeta).text = "Last connected ${AppUtils.relativeTime(pc.lastConnectedMs)}"
+            row.findViewById<TextView>(R.id.btnConnectPc).setOnClickListener {
+                store.setActivePcId(pc.id)
+                refreshPairedPcsList()
+                RustLinkSyncService.start(this, reconnect = true)
+            }
+            b.otherPcsContainer.addView(row)
+        }
+    }
+
+    private fun refreshTransfersList() {
+        val list = store.loadTransfers()
+        b.transfersContainer.removeAllViews()
+        b.txtTransfersCount.text = "${list.size} item${if (list.size == 1) "" else "s"}"
+        b.txtNoTransfers.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        val inf = LayoutInflater.from(this)
+        for (tr in list.take(15)) {
+            val row = inf.inflate(R.layout.item_transfer, b.transfersContainer, false)
+            val icon = row.findViewById<ImageView>(R.id.trIcon)
+            icon.setImageResource(
+                when (tr.kind) {
+                    TransferKind.PHOTO -> R.drawable.ic_photo
+                    TransferKind.URL -> R.drawable.ic_link
+                    TransferKind.FILE -> R.drawable.ic_file
+                }
+            )
+            row.findViewById<TextView>(R.id.trTitle).text = tr.filename
+            row.findViewById<TextView>(R.id.trSub).text =
+                "${AppUtils.formatBytes(tr.sizeBytes)} • ${tr.status} • ${AppUtils.relativeTime(tr.timestampMs)}"
+            val check = row.findViewById<ImageView>(R.id.trCheck)
+            check.imageTintList = ColorStateList.valueOf(
+                ContextCompat.getColor(this, if (tr.verified) R.color.rl_success else R.color.rl_error)
+            )
+            b.transfersContainer.addView(row)
+        }
+    }
+
+    private fun uploadSelectedUri(uri: Uri, kind: TransferKind) {
+        val target = RustLinkSyncService.currentTarget() ?: run {
+            toast("Connect to a PC first")
+            return
+        }
+        val name = AppUtils.queryDisplayName(this, uri)
+        toast("Uploading $name…")
+        lifecycleScope.launch {
+            RustLinkClient.uploadUri(target.first, target.second, contentResolver, uri, name)
+                .onSuccess { res ->
+                    store.addTransfer(
+                        TransferRecord(
+                            id = UUID.randomUUID().toString(),
+                            filename = res.filename,
+                            sizeBytes = res.bytes,
+                            outgoing = true,
+                            kind = kind,
+                            sha256 = res.sha256,
+                            status = "Sent to PC",
+                            timestampMs = System.currentTimeMillis(),
+                            verified = true
+                        )
+                    )
+                    refreshTransfersList()
+                    toast("Uploaded ${res.filename} (SHA-256 ok)")
+                    RustLinkSyncService.postActivityNotification(
+                        this@MainActivity,
+                        id = 2206,
+                        title = "Sent to PC",
+                        body = "${res.filename} • ${AppUtils.formatBytes(res.bytes)} (SHA-256 verified)",
+                        iconRes = R.drawable.ic_check
+                    )
+                }
+                .onFailure { err ->
+                    toast("Upload failed: ${err.message}")
+                    RustLinkSyncService.postActivityNotification(
+                        this@MainActivity,
+                        id = 2206,
+                        title = "Upload failed",
+                        body = "$name • ${err.message ?: "unknown error"}",
+                        iconRes = R.drawable.ic_file
+                    )
+                }
+        }
+    }
+
+    private fun recordUrlTransfer(url: String) {
+        store.addTransfer(
+            TransferRecord(
+                id = UUID.randomUUID().toString(),
+                filename = url,
+                sizeBytes = url.length.toLong(),
+                outgoing = true,
+                kind = TransferKind.URL,
+                sha256 = null,
+                status = "Sent to PC",
+                timestampMs = System.currentTimeMillis(),
+                verified = true
+            )
+        )
+        refreshTransfersList()
+        RustLinkSyncService.postActivityNotification(
+            this,
+            id = 2207,
+            title = "URL sent to PC",
+            body = url,
+            iconRes = R.drawable.ic_link
+        )
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}

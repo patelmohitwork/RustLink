@@ -1,0 +1,469 @@
+use std::ffi::OsStr;
+use std::process::Command;
+
+/// Creates a `Command` that never flashes a console window on Windows GUI builds.
+pub fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn detect_windows_dark_theme() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let out = hidden_command("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output();
+        if let Ok(output) = out {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if text.contains("0x0") {
+                return true;
+            }
+            if text.contains("0x1") {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+pub fn format_startup_command(exe_path: &str, open_in_foreground: bool) -> String {
+    if open_in_foreground {
+        format!("\"{exe_path}\"")
+    } else {
+        format!("\"{exe_path}\" --background")
+    }
+}
+
+pub fn is_run_at_startup_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        hidden_command("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "RustLink",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn set_run_at_startup(enabled: bool, open_in_foreground: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve exe path: {e}"))?;
+            let val = format_startup_command(&exe.to_string_lossy(), open_in_foreground);
+            let status = hidden_command("reg")
+                .args(["add", key, "/v", "RustLink", "/t", "REG_SZ", "/d", &val, "/f"])
+                .status()
+                .map_err(|e| format!("reg add failed: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("Windows declined startup registry write.".into())
+            }
+        } else {
+            let _ = hidden_command("reg")
+                .args(["delete", key, "/v", "RustLink", "/f"])
+                .status();
+            Ok(())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (enabled, open_in_foreground);
+        Ok(())
+    }
+}
+
+pub fn share_queue_dir() -> std::path::PathBuf {
+    crate::settings::AppSettings::config_dir().join("share_queue")
+}
+
+pub fn enqueue_share_paths(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let dir = share_queue_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create share queue dir: {e}"))?;
+    let list: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    let json = serde_json::to_string(&list).map_err(|e| format!("Serialize share queue: {e}"))?;
+    let file = dir.join(format!("{}.json", uuid::Uuid::new_v4().simple()));
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, json).map_err(|e| format!("Write share queue failed: {e}"))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("Commit share queue failed: {e}"))
+}
+
+pub fn drain_share_queue() -> Vec<std::path::PathBuf> {
+    let dir = share_queue_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(items) = serde_json::from_str::<Vec<String>>(&raw) {
+                for s in items {
+                    let pb = std::path::PathBuf::from(s);
+                    if pb.exists() && pb.is_file() {
+                        out.push(pb);
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn send_to_shortcut_path() -> Option<std::path::PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(
+        std::path::PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("SendTo")
+            .join("Share with RustLink.lnk"),
+    )
+}
+
+pub fn is_share_shortcut_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let reg_ok = hidden_command("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Classes\*\shell\RustLinkShare",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let lnk_ok = send_to_shortcut_path().is_some_and(|p| p.exists());
+        reg_ok && lnk_ok
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn set_share_shortcut_enabled(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let base_key = r"HKCU\Software\Classes\*\shell\RustLinkShare";
+        let cmd_key = r"HKCU\Software\Classes\*\shell\RustLinkShare\command";
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve exe path: {e}"))?;
+            let exe_s = exe.to_string_lossy().to_string();
+            let icon_val = format!("\"{exe_s}\",0");
+            let cmd_val = format!("\"{exe_s}\" --share \"%1\"");
+
+            let s1 = hidden_command("reg")
+                .args(["add", base_key, "/ve", "/t", "REG_SZ", "/d", "Share with RustLink", "/f"])
+                .status()
+                .map_err(|e| format!("reg add shell label failed: {e}"))?;
+            let s2 = hidden_command("reg")
+                .args(["add", base_key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"])
+                .status()
+                .map_err(|e| format!("reg add shell icon failed: {e}"))?;
+            let s3 = hidden_command("reg")
+                .args(["add", cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+                .status()
+                .map_err(|e| format!("reg add shell command failed: {e}"))?;
+            if !(s1.success() && s2.success() && s3.success()) {
+                return Err("Windows declined context-menu registry write.".into());
+            }
+
+            if let Some(lnk) = send_to_shortcut_path() {
+                if let Some(parent) = lnk.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let esc_lnk = lnk.to_string_lossy().replace('\'', "''");
+                let esc_exe = exe_s.replace('\'', "''");
+                let ps = format!(
+                    "$ws = New-Object -ComObject WScript.Shell; \
+                     $sc = $ws.CreateShortcut('{esc_lnk}'); \
+                     $sc.TargetPath = '{esc_exe}'; \
+                     $sc.Arguments = '--share'; \
+                     $sc.IconLocation = '{esc_exe},0'; \
+                     $sc.Description = 'Share with RustLink'; \
+                     $sc.Save();"
+                );
+                let s4 = hidden_command("powershell")
+                    .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                    .status()
+                    .map_err(|e| format!("SendTo shortcut failed: {e}"))?;
+                if !s4.success() {
+                    return Err("Could not create Send to shortcut.".into());
+                }
+            }
+            Ok(())
+        } else {
+            let _ = hidden_command("reg")
+                .args(["delete", base_key, "/f"])
+                .status();
+            if let Some(lnk) = send_to_shortcut_path() {
+                let _ = std::fs::remove_file(lnk);
+            }
+            Ok(())
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::format_startup_command;
+
+    #[test]
+    fn startup_command_quotes_exe_and_sets_background_flag() {
+        assert_eq!(
+            format_startup_command(r"C:\Program Files\RustLink\rustlink.exe", false),
+            "\"C:\\Program Files\\RustLink\\rustlink.exe\" --background"
+        );
+        assert_eq!(
+            format_startup_command(r"D:\RUSTLINK\target\release\rustlink.exe", true),
+            "\"D:\\RUSTLINK\\target\\release\\rustlink.exe\""
+        );
+    }
+}
+
+pub fn open_path_or_url(target: &str) {
+    let _ = open::that(target);
+}
+
+pub fn get_clipboard_text() -> Option<String> {
+    arboard::Clipboard::new().ok().and_then(|mut cb| cb.get_text().ok())
+}
+
+pub fn set_clipboard_text(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .ok()
+        .map(|mut cb| cb.set_text(text.to_string()).is_ok())
+        .unwrap_or(false)
+}
+
+pub fn local_lan_ip() -> String {
+    local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
+pub fn sha256_file_hex(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(crate::crypto::sha256_hex(&bytes))
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Non-blocking Windows native Toast notification using safe XML escaping.
+pub fn show_windows_toast(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let t = xml_escape(title);
+        let b = xml_escape(body);
+        let script = format!(
+            "$t = '{t}'; $b = '{b}'; \
+             [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; \
+             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+             $xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>' + $t + '</text><text>' + $b + '</text></binding></visual></toast>'); \
+             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('RustLink').Show($toast);"
+        );
+        std::thread::spawn(move || {
+            let _ = hidden_command("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                .output();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body);
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(psz_sound: *const u16, hmod: *mut std::ffi::c_void, fdw_sound: u32) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MessageBeep(u_type: u32) -> i32;
+}
+
+/// Plays a native looping Windows ring/alarm WAV via winmm.dll with zero subprocess flash.
+pub fn play_ring_alert_sound() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const SND_ASYNC: u32 = 0x0001;
+        const SND_LOOP: u32 = 0x0008;
+        const SND_FILENAME: u32 = 0x0002_0000;
+        const SND_NODEFAULT: u32 = 0x0002;
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let candidates = [
+            "Ring01.wav",
+            "Ring05.wav",
+            "Alarm01.wav",
+            "Alarm02.wav",
+            "Windows Notify System Generic.wav",
+        ];
+        for name in candidates {
+            let path = std::path::Path::new(&windir).join("Media").join(name);
+            if path.exists() {
+                let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+                wide.push(0);
+                // SAFETY: `wide` is NUL-terminated UTF-16 and SND_ASYNC reads it synchronously before returning.
+                let ok = unsafe {
+                    PlaySoundW(
+                        wide.as_ptr(),
+                        std::ptr::null_mut(),
+                        SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT,
+                    )
+                };
+                if ok != 0 {
+                    return;
+                }
+            }
+        }
+        unsafe {
+            let _ = MessageBeep(0x40);
+        }
+    }
+}
+
+/// Stops any active looping Ring PC alert sound immediately.
+pub fn stop_ring_alert_sound() {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: NULL sound pointer stops currently playing async sound per Win32 docs.
+        unsafe {
+            let _ = PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn K32EmptyWorkingSet(h_process: *mut std::ffi::c_void) -> i32;
+}
+
+/// Hints Windows to trim cold resident pages when idle/hidden in the system tray.
+pub fn trim_working_set() {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: Operates on the current process handle with no external pointers.
+        unsafe {
+            let _ = K32EmptyWorkingSet(GetCurrentProcess());
+        }
+    }
+}
+
+pub fn build_app_icon_rgba() -> (Vec<u8>, u32, u32) {
+    const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+    if let Ok(img) = image::load_from_memory(LOGO_PNG) {
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        return (rgba.into_raw(), w, h);
+    }
+    build_fallback_icon_rgba()
+}
+
+fn build_fallback_icon_rgba() -> (Vec<u8>, u32, u32) {
+    let size = 64u32;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let nx = (x as f32 + 0.5) / size as f32;
+            let ny = (y as f32 + 0.5) / size as f32;
+            // Rounded square SDF
+            let cx = (nx - 0.5).abs() - 0.34;
+            let cy = (ny - 0.5).abs() - 0.34;
+            let dist = cx.max(0.0).hypot(cy.max(0.0)) + cx.max(cy).min(0.0) - 0.14;
+            let alpha = ((0.015 - dist) / 0.03).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            // Smooth blue-indigo-teal gradient
+            let t = (nx * 0.65 + ny * 0.35).clamp(0.0, 1.0);
+            let mut r = (24.0 * (1.0 - t) + 12.0 * t) as f32;
+            let mut g = (118.0 * (1.0 - t) + 178.0 * t) as f32;
+            let mut b = (232.0 * (1.0 - t) + 216.0 * t) as f32;
+
+            // Phone outline in center-left
+            let px = (nx - 0.43).abs();
+            let py = (ny - 0.51).abs();
+            let in_phone_outer = px < 0.155 && py < 0.255 && (px - 0.115).max(0.0).hypot((py - 0.215).max(0.0)) < 0.04;
+            let in_phone_inner = px < 0.115 && py < 0.195;
+            // Link ring overlapping top-right
+            let lx = nx - 0.63;
+            let ly = ny - 0.34;
+            let ld = lx.hypot(ly);
+            let in_ring = ld > 0.075 && ld < 0.125;
+
+            if (in_phone_outer && !in_phone_inner) || in_ring {
+                r = 255.0;
+                g = 255.0;
+                b = 255.0;
+            } else if in_phone_inner && ny > 0.63 && nx > 0.39 && nx < 0.47 {
+                r = 220.0;
+                g = 240.0;
+                b = 255.0;
+            }
+
+            let idx = ((y * size + x) * 4) as usize;
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (alpha * 255.0) as u8;
+        }
+    }
+    (rgba, size, size)
+}

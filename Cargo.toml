@@ -1,0 +1,46 @@
+[package]
+name = "rustlink"
+version = "0.1.0"
+edition = "2024"
+description = "Clean-room Rust companion desktop app inspired by Windows Phone Link with TLS + AES-256-GCM + DPAPI security"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "clipboard", "links", "default_fonts"] }
+egui = { version = "0.38.0", default-features = false, features = ["default_fonts"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+tower = { version = "0.5", features = ["util"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+qrcode = { version = "0.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+rfd = "0.18"
+arboard = "3.7"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }
+local-ip-address = "0.6"
+directories = "6.0"
+open = "5.4"
+base64 = "0.22"
+futures-util = "0.3"
+# Security, encryption, TLS, and persistent storage
+aes-gcm = { version = "0.11.1", features = ["getrandom"] }
+sha2 = "0.11"
+hex = "0.4"
+subtle = "2.6"
+zeroize = { version = "1.9", features = ["derive"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = "0.26"
+rustls-pki-types = "1.16"
+rusqlite = { version = "0.38", features = ["bundled"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

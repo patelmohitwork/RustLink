@@ -1,0 +1,46 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Android / Gradle build outputs & local SDK config
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# Local screenshots (may contain private user messages/photos/IPs)
+/uiscrrenshot/
+/docs/screenshots_tmp/
+*.zip
+
+# Runtime data, secrets, keys, and databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.dpapi
+*.pem
+*.key
+*.crt
+*.pfx
+*.enc
+*.env
+.env.*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

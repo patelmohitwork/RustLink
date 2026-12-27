@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RustLink" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/rl_primary</item>
+        <item name="colorOnPrimary">@color/rl_on_primary</item>
+        <item name="android:windowBackground">@color/rl_bg</item>
+        <item name="android:statusBarColor">@color/rl_surface_low</item>
+        <item name="android:navigationBarColor">@color/rl_surface_low</item>
+        <item name="android:fontFamily">@font/instrument_sans_regular</item>
+        <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
+        <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
+    </style>
+
+    <style name="RlHeadline">
+        <item name="android:fontFamily">@font/afacad_flux_semibold</item>
+        <item name="android:textColor">@color/rl_text</item>
+        <item name="android:textSize">22sp</item>
+    </style>
+
+    <style name="RlSectionTitle">
+        <item name="android:fontFamily">@font/instrument_sans_semibold</item>
+        <item name="android:textColor">@color/rl_text_muted</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
+    <style name="RlCardTitle">
+        <item name="android:fontFamily">@font/instrument_sans_semibold</item>
+        <item name="android:textColor">@color/rl_text</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <style name="RlCardSub">
+        <item name="android:fontFamily">@font/instrument_sans_regular</item>
+        <item name="android:textColor">@color/rl_text_muted</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+
+    <style name="RlMono">
+        <item name="android:fontFamily">@font/spline_sans_mono_regular</item>
+        <item name="android:textColor">@color/rl_primary</item>
+        <item name="android:textSize">11.5sp</item>
+    </style>
+</resources>

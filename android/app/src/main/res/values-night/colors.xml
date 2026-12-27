@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RustLink Obsidian Dark theme tokens matching Stitch tailwind-config -->
+    <color name="rl_bg">#09090B</color>
+    <color name="rl_surface_lowest">#050507</color>
+    <color name="rl_surface_low">#101014</color>
+    <color name="rl_card">#16161B</color>
+    <color name="rl_card_high">#1E1E24</color>
+    <color name="rl_card_highest">#27272F</color>
+    <color name="rl_border">#27272F</color>
+    <color name="rl_primary">#ACC7FF</color>
+    <color name="rl_primary_soft">#26ACC7FF</color>
+    <color name="rl_primary_border">#66ACC7FF</color>
+    <color name="rl_on_primary">#002F68</color>
+    <color name="rl_text">#F4F4F5</color>
+    <color name="rl_text_muted">#A1A1AA</color>
+    <color name="rl_text_dim">#71717A</color>
+    <color name="rl_success">#22C55E</color>
+    <color name="rl_success_soft">#2622C55E</color>
+    <color name="rl_warning">#F59E0B</color>
+    <color name="rl_error">#F87171</color>
+    <color name="rl_launcher_bg">#09080E</color>
+</resources>
