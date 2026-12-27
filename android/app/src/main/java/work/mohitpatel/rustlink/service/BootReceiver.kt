@@ -1,9 +1,9 @@
-package io.rustlink.companion.service
+package work.mohitpatel.rustlink.service
 
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import io.rustlink.companion.RustLinkApp
+import work.mohitpatel.rustlink.RustLinkApp
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {

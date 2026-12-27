@@ -1,4 +1,4 @@
-package io.rustlink.companion.service
+package work.mohitpatel.rustlink.service
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -36,18 +36,18 @@ import android.telephony.TelephonyManager
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import io.rustlink.companion.R
-import io.rustlink.companion.RustLinkApp
-import io.rustlink.companion.model.ConnectionUiState
-import io.rustlink.companion.model.PairedPc
-import io.rustlink.companion.model.TransferKind
-import io.rustlink.companion.model.TransferRecord
-import io.rustlink.companion.net.EndpointProber
-import io.rustlink.companion.net.PcFileEntry
-import io.rustlink.companion.net.RustLinkClient
-import io.rustlink.companion.sync.PhoneDataSync
-import io.rustlink.companion.ui.MainActivity
-import io.rustlink.companion.util.AppUtils
+import work.mohitpatel.rustlink.R
+import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.model.ConnectionUiState
+import work.mohitpatel.rustlink.model.PairedPc
+import work.mohitpatel.rustlink.model.TransferKind
+import work.mohitpatel.rustlink.model.TransferRecord
+import work.mohitpatel.rustlink.net.EndpointProber
+import work.mohitpatel.rustlink.net.PcFileEntry
+import work.mohitpatel.rustlink.net.RustLinkClient
+import work.mohitpatel.rustlink.sync.PhoneDataSync
+import work.mohitpatel.rustlink.ui.MainActivity
+import work.mohitpatel.rustlink.util.AppUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1069,7 +1069,7 @@ class RustLinkSyncService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val pushClipIntent = Intent(this, io.rustlink.companion.ui.ClipboardPushActivity::class.java)
+        val pushClipIntent = Intent(this, work.mohitpatel.rustlink.ui.ClipboardPushActivity::class.java)
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -1110,9 +1110,9 @@ class RustLinkSyncService : Service() {
         private const val ACTION_CHANNEL_ID = "rustlink_actions"
         private const val ACTIVITY_CHANNEL_ID = "rustlink_activity"
         private const val NOTIF_ID = 1001
-        const val ACTION_RECONNECT = "io.rustlink.companion.RECONNECT"
-        const val ACTION_SYNC_NOW = "io.rustlink.companion.SYNC_NOW"
-        const val ACTION_STOP = "io.rustlink.companion.STOP"
+        const val ACTION_RECONNECT = "work.mohitpatel.rustlink.RECONNECT"
+        const val ACTION_SYNC_NOW = "work.mohitpatel.rustlink.SYNC_NOW"
+        const val ACTION_STOP = "work.mohitpatel.rustlink.STOP"
 
         fun postActivityNotification(
             context: Context,

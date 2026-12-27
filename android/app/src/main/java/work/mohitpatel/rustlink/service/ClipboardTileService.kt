@@ -1,11 +1,11 @@
-package io.rustlink.companion.service
+package work.mohitpatel.rustlink.service
 
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import io.rustlink.companion.ui.ClipboardPushActivity
+import work.mohitpatel.rustlink.ui.ClipboardPushActivity
 
 /**
  * Quick Settings tile letting the user push their phone clipboard to the paired PC

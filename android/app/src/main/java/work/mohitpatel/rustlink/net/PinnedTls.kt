@@ -1,4 +1,4 @@
-package io.rustlink.companion.net
+package work.mohitpatel.rustlink.net
 
 import okhttp3.OkHttpClient
 import java.security.MessageDigest

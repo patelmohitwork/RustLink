@@ -1,4 +1,4 @@
-package io.rustlink.companion.ui
+package work.mohitpatel.rustlink.ui
 
 import android.annotation.SuppressLint
 import android.content.Context

@@ -1,4 +1,4 @@
-package io.rustlink.companion.net
+package work.mohitpatel.rustlink.net
 
 import android.content.ContentResolver
 import android.content.ContentValues
@@ -8,7 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import io.rustlink.companion.model.PairedPc
+import work.mohitpatel.rustlink.model.PairedPc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType

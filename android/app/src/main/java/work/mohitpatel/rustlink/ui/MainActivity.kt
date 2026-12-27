@@ -1,4 +1,4 @@
-package io.rustlink.companion.ui
+package work.mohitpatel.rustlink.ui
 
 import android.Manifest
 import android.content.Intent
@@ -21,23 +21,23 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
-import io.rustlink.companion.R
-import io.rustlink.companion.RustLinkApp
-import io.rustlink.companion.databinding.ActivityMainBinding
-import io.rustlink.companion.model.ConnectionUiState
-import io.rustlink.companion.model.EndpointKind
-import io.rustlink.companion.model.MobileSettings
-import io.rustlink.companion.model.NetworkEndpoint
-import io.rustlink.companion.model.PairedPc
-import io.rustlink.companion.model.PairingPayload
-import io.rustlink.companion.model.ThemeMode
-import io.rustlink.companion.model.TransferKind
-import io.rustlink.companion.model.TransferRecord
-import io.rustlink.companion.net.EndpointProber
-import io.rustlink.companion.net.RustLinkClient
-import io.rustlink.companion.security.SecureStore
-import io.rustlink.companion.service.RustLinkSyncService
-import io.rustlink.companion.util.AppUtils
+import work.mohitpatel.rustlink.R
+import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.databinding.ActivityMainBinding
+import work.mohitpatel.rustlink.model.ConnectionUiState
+import work.mohitpatel.rustlink.model.EndpointKind
+import work.mohitpatel.rustlink.model.MobileSettings
+import work.mohitpatel.rustlink.model.NetworkEndpoint
+import work.mohitpatel.rustlink.model.PairedPc
+import work.mohitpatel.rustlink.model.PairingPayload
+import work.mohitpatel.rustlink.model.ThemeMode
+import work.mohitpatel.rustlink.model.TransferKind
+import work.mohitpatel.rustlink.model.TransferRecord
+import work.mohitpatel.rustlink.net.EndpointProber
+import work.mohitpatel.rustlink.net.RustLinkClient
+import work.mohitpatel.rustlink.security.SecureStore
+import work.mohitpatel.rustlink.service.RustLinkSyncService
+import work.mohitpatel.rustlink.util.AppUtils
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -332,7 +332,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         b.tileNowPlaying.setOnClickListener {
-            val np = io.rustlink.companion.sync.PhoneDataSync.queryNowPlaying(this)
+            val np = work.mohitpatel.rustlink.sync.PhoneDataSync.queryNowPlaying(this)
             if (np != null) {
                 val ok = RustLinkSyncService.sendEvent(np)
                 toast(if (ok) "Synced now playing to PC" else "Not connected to PC")

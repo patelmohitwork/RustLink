@@ -1,9 +1,9 @@
-package io.rustlink.companion
+package work.mohitpatel.rustlink
 
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
-import io.rustlink.companion.model.ThemeMode
-import io.rustlink.companion.security.SecureStore
+import work.mohitpatel.rustlink.model.ThemeMode
+import work.mohitpatel.rustlink.security.SecureStore
 
 class RustLinkApp : Application() {
     lateinit var store: SecureStore

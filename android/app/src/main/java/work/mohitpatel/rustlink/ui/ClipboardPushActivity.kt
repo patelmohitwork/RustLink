@@ -1,4 +1,4 @@
-package io.rustlink.companion.ui
+package work.mohitpatel.rustlink.ui
 
 import android.app.Activity
 import android.os.Build
@@ -6,9 +6,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
-import io.rustlink.companion.RustLinkApp
-import io.rustlink.companion.service.RustLinkSyncService
-import io.rustlink.companion.util.AppUtils
+import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.service.RustLinkSyncService
+import work.mohitpatel.rustlink.util.AppUtils
 
 /**
  * Transparent, task-isolated helper Activity triggered by explicit user taps

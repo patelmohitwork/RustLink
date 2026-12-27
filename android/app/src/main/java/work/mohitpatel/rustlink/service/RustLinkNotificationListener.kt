@@ -1,4 +1,4 @@
-package io.rustlink.companion.service
+package work.mohitpatel.rustlink.service
 
 import android.Manifest
 import android.app.Notification
@@ -11,8 +11,8 @@ import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
-import io.rustlink.companion.RustLinkApp
-import io.rustlink.companion.sync.PhoneDataSync
+import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.sync.PhoneDataSync
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 

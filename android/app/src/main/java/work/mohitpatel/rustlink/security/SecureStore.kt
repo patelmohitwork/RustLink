@@ -1,13 +1,13 @@
-package io.rustlink.companion.security
+package work.mohitpatel.rustlink.security
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import io.rustlink.companion.model.MobileSettings
-import io.rustlink.companion.model.PairedPc
-import io.rustlink.companion.model.ThemeMode
-import io.rustlink.companion.model.TransferRecord
+import work.mohitpatel.rustlink.model.MobileSettings
+import work.mohitpatel.rustlink.model.PairedPc
+import work.mohitpatel.rustlink.model.ThemeMode
+import work.mohitpatel.rustlink.model.TransferRecord
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore

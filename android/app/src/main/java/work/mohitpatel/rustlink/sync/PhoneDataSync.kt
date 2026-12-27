@@ -1,4 +1,4 @@
-package io.rustlink.companion.sync
+package work.mohitpatel.rustlink.sync
 
 import android.Manifest
 import android.content.ComponentName
@@ -23,10 +23,10 @@ import android.telephony.SmsManager
 import android.util.Base64
 import android.util.Size
 import androidx.core.content.ContextCompat
-import io.rustlink.companion.model.PairedPc
-import io.rustlink.companion.net.RustLinkClient
-import io.rustlink.companion.service.RustLinkNotificationListener
-import io.rustlink.companion.util.AppUtils
+import work.mohitpatel.rustlink.model.PairedPc
+import work.mohitpatel.rustlink.net.RustLinkClient
+import work.mohitpatel.rustlink.service.RustLinkNotificationListener
+import work.mohitpatel.rustlink.util.AppUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream

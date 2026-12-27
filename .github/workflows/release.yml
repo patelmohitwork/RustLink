@@ -1,0 +1,153 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x64 static CRT)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Verify PE DLL dependencies & stage package
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          New-Item -ItemType Directory -Force -Path dist/pkg | Out-Null
+          Copy-Item target/release/rustlink.exe dist/pkg/rustlink.exe
+          Copy-Item target/release/rustlink.exe dist/rustlink.exe
+          Copy-Item LICENSE dist/pkg/LICENSE
+          Copy-Item packaging/windows/* dist/pkg/
+
+          # Bundle vcruntime140.dll only if a dependency still imports it dynamically
+          $nonOs = python -c @"
+          import struct
+          data = open('target/release/rustlink.exe','rb').read()
+          pe_off = struct.unpack_from('<I', data, 0x3C)[0]
+          num_sec = struct.unpack_from('<H', data, pe_off+6)[0]
+          opt_sz = struct.unpack_from('<H', data, pe_off+20)[0]
+          opt_off = pe_off + 24
+          magic = struct.unpack_from('<H', data, opt_off)[0]
+          dd_off = opt_off + (112 if magic == 0x20B else 96)
+          imp_rva, _ = struct.unpack_from('<II', data, dd_off + 8)
+          sec_off = opt_off + opt_sz
+          secs = [struct.unpack_from('<IIII', data, sec_off + i*40 + 8) for i in range(num_sec)]
+          def r2o(rva):
+              for vsz, va, rsz, ra in secs:
+                  if va <= rva < va + max(vsz, rsz): return ra + (rva - va)
+              return None
+          off = r2o(imp_rva); out = []
+          while off is not None:
+              ilt, ts, fwd, nr, iat = struct.unpack_from('<IIIII', data, off)
+              if nr == 0: break
+              no = r2o(nr); end = data.index(b'\0', no)
+              d = data[no:end].decode('ascii','replace')
+              if d.lower().startswith(('vcruntime', 'msvcp')): out.append(d)
+              off += 20
+          print('\n'.join(out))
+          "@
+          foreach ($dll in ($nonOs -split "`r?`n" | Where-Object { $_ })) {
+              $src = Join-Path "$env:WINDIR\System32" $dll
+              if (Test-Path $src) {
+                  Write-Host "Bundling sidecar DLL: $dll"
+                  Copy-Item $src (Join-Path dist/pkg $dll) -Force
+              }
+          }
+
+          Compress-Archive -Path dist/pkg/* -DestinationPath "dist/RustLink-$tag-windows-x64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            dist/rustlink.exe
+            dist/RustLink-*-windows-x64.zip
+
+  build-android:
+    name: Build Android (universal APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 36 & Build Tools
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.4.1"
+
+      - name: Build universal release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Stage APK
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/RustLink-${TAG}-android-universal.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: dist/RustLink-*-android-universal.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten & generate SHA256SUMS.txt
+        run: |
+          mkdir -p release_assets
+          find artifacts -type f -exec cp {} release_assets/ \;
+          cd release_assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: RustLink ${{ github.event.inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## Downloads
+            - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-windows-x64.zip`** — Recommended for Windows 10/11 (x64). Includes `rustlink.exe`, any required runtime DLLs (if not statically linked), per-user installer (`Install-RustLink.cmd`), `Uninstall-RustLink.cmd`, and `README.txt`.
+            - **`rustlink.exe`** — Standalone portable executable.
+            - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-android-universal.apk`** — Universal Android APK (`work.mohitpatel.rustlink`, Android 8.0–16, `arm64-v8a` / `armeabi-v7a` / `x86` / `x86_64`).
+            - **`SHA256SUMS.txt`** — Checksums for all assets.
+
+            ## Install Notes
+            - **Windows:** Extract the zip and run `Install-RustLink.cmd` (no admin needed), or run `rustlink.exe` directly. If SmartScreen warns on this unsigned build, click **More info → Run anyway**. Allow **Private networks** if Windows Firewall prompts so your phone can connect on port `37842`.
+            - **Android:** Enable **Install unknown apps** for your browser or Files app. If Play Protect warns about an unknown developer, tap **More details → Install anyway**.
+          files: release_assets/*

@@ -1,4 +1,4 @@
-package io.rustlink.companion.util
+package work.mohitpatel.rustlink.util
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,7 +12,7 @@ import android.os.BatteryManager
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
-import io.rustlink.companion.service.RustLinkNotificationListener
+import work.mohitpatel.rustlink.service.RustLinkNotificationListener
 import java.text.DecimalFormat
 
 object AppUtils {

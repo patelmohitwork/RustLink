@@ -1,4 +1,4 @@
-package io.rustlink.companion.net
+package work.mohitpatel.rustlink.net
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -8,9 +8,9 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Build
 import androidx.core.content.ContextCompat
-import io.rustlink.companion.model.EndpointKind
-import io.rustlink.companion.model.NetworkEndpoint
-import io.rustlink.companion.model.ProbeResultRow
+import work.mohitpatel.rustlink.model.EndpointKind
+import work.mohitpatel.rustlink.model.NetworkEndpoint
+import work.mohitpatel.rustlink.model.ProbeResultRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request

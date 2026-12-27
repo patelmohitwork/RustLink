@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace = "io.rustlink.companion"
+    namespace = "work.mohitpatel.rustlink"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.rustlink.companion"
+        applicationId = "work.mohitpatel.rustlink"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

@@ -1,0 +1,4 @@
+# Statically link the MSVC C runtime so Windows release builds do not require
+# VCRUNTIME140.dll / the VC++ Redistributable on clean Windows 10/11 PCs.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -150,7 +150,7 @@ flowchart LR
 - **PC Pool Modal:** Click the top-bar clipboard icon to inspect the 20-item encrypted pool history with `PC` / `Phone` badges, **Auto sync** toggle, **Push PC clipboard**, **Copy**, and **Send**.
 
 ### Android Companion App (`android/`)
-Native Kotlin + ViewBinding (`io.rustlink.companion`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`, **~24 MB** R8-minified APK with bundled offline ML Kit model):
+Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk 35`, `compileSdk 36`, **~23 MB** R8-minified APK with bundled offline ML Kit model):
 - **5 Screens:** **Devices**, **Share & Clipboard**, **Permissions** (14 live rows + `Grant all missing`), **Pair with PC** (**CameraX `1.4.1` + bundled offline Google ML Kit Barcode Scanning `17.3.0`** with autofocus, tap-to-focus, Start/Stop toggle, and gallery QR scan), and **Mobile Settings** (Light / Dark / System, boot start, Wi-Fi-only media, vibrate on ring, unpair).
 - **Deep Android Integration:** Persistent `RustLinkSyncService` (`stopWithTask="false"`, auto-restart after updates), `RustLinkNotificationListener` (Android 15 redacted SMS enrichment via `READ_SMS` + `READ_CONTACTS`, quick reply, notification dismiss on PC read), multi-file `Share with RustLink` (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), `MediaStore.Downloads` saves to `Downloads/RustLink/`, and HEIC/JPEG/PNG/WebP photo previews with `DATE_TAKEN` timestamps.
 

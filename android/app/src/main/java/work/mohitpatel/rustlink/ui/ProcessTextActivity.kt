@@ -1,13 +1,13 @@
-package io.rustlink.companion.ui
+package work.mohitpatel.rustlink.ui
 
 import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
-import io.rustlink.companion.RustLinkApp
-import io.rustlink.companion.service.RustLinkSyncService
-import io.rustlink.companion.util.AppUtils
+import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.service.RustLinkSyncService
+import work.mohitpatel.rustlink.util.AppUtils
 
 /**
  * Adds a "Send to PC" action directly beside Copy/Share in Android's text-selection menu

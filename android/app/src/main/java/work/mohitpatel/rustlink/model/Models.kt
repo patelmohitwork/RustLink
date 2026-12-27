@@ -1,4 +1,4 @@
-package io.rustlink.companion.model
+package work.mohitpatel.rustlink.model
 
 import android.net.Uri
 import android.util.Base64
