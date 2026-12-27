@@ -29,7 +29,7 @@ use crate::theme::{
 };
 use chrono::{DateTime, Local};
 use egui::{Align, Color32, CornerRadius, Key, Layout, Stroke};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
@@ -58,6 +58,7 @@ pub struct RustLinkApp {
     pub show_shortcuts: bool,
     pub show_file_transfer: bool,
     pub show_browser_history: bool,
+    pub show_clipboard_pool: bool,
     pub active_call: Option<ActiveCall>,
     pub ring_pc_alert: Option<(String, Instant)>,
     pub toasts: Vec<ToastBanner>,
@@ -88,6 +89,7 @@ pub struct RustLinkApp {
     lan_ip: String,
     last_clipboard: String,
     last_clipboard_poll: Instant,
+    clipboard_seeded_devices: HashSet<String>,
     last_banner_by_app: HashMap<String, DateTime<Local>>,
     last_window_title: String,
     logo_tex: Option<egui::TextureHandle>,
@@ -322,6 +324,7 @@ impl RustLinkApp {
             show_shortcuts: false,
             show_file_transfer: false,
             show_browser_history: false,
+            show_clipboard_pool: false,
             active_call: None,
             ring_pc_alert: None,
             toasts: Vec::new(),
@@ -352,6 +355,7 @@ impl RustLinkApp {
             lan_ip,
             last_clipboard: init_clip,
             last_clipboard_poll: Instant::now(),
+            clipboard_seeded_devices: HashSet::new(),
             last_banner_by_app: HashMap::new(),
             last_window_title: String::new(),
             logo_tex: None,
@@ -387,6 +391,7 @@ impl RustLinkApp {
         self.show_shortcuts = false;
         self.show_file_transfer = false;
         self.show_browser_history = false;
+        self.show_clipboard_pool = false;
         self.control_shared.open.store(false, std::sync::atomic::Ordering::SeqCst);
         self.stop_live_stream();
         self.photos_ui.selected_photo_id = None;
@@ -750,23 +755,81 @@ impl RustLinkApp {
         self.recent_audit = self.db.recent_audit_entries(20);
     }
 
+    fn record_clipboard_pool(&mut self, text: String, source: &str, ts_ms: i64) {
+        let eff_ts = if ts_ms > 0 {
+            ts_ms
+        } else {
+            Local::now().timestamp_millis()
+        };
+        let dt = ts_from_millis(eff_ts);
+        let direction = if source == "phone" {
+            "phone_to_pc"
+        } else {
+            "pc_to_phone"
+        };
+        self.data.clipboard_last_synced = text.clone();
+        self.data.clipboard_last_ts_ms = eff_ts;
+        self.data.clipboard_last_source = source.to_string();
+        if let Some(first) = self.data.clipboard_history.first_mut()
+            && first.text == text
+            && first.source == source
+        {
+            first.timestamp = dt;
+            return;
+        }
+        self.data.clipboard_history.insert(
+            0,
+            crate::state::ClipboardPoolItem {
+                text: text.clone(),
+                source: source.to_string(),
+                timestamp: dt,
+            },
+        );
+        self.data.clipboard_history.truncate(20);
+        let _ = self.db.save_clipboard(&text, direction, eff_ts);
+    }
+
+    fn push_pc_clipboard_to_pool(&mut self, force_send: bool, show_toast: bool) -> bool {
+        let Some(txt) = platform::get_clipboard_text() else {
+            if show_toast {
+                self.notify_desktop("Clipboard empty", "Copy some text on your PC first.", "Clipboard", None);
+            }
+            return false;
+        };
+        if txt.trim().is_empty() {
+            if show_toast {
+                self.notify_desktop("Clipboard empty", "Copy some text on your PC first.", "Clipboard", None);
+            }
+            return false;
+        }
+        if !force_send && (txt == self.last_clipboard || txt == self.data.clipboard_last_synced) {
+            return false;
+        }
+        let ts_ms = Local::now().timestamp_millis();
+        self.last_clipboard = txt.clone();
+        self.record_clipboard_pool(txt.clone(), "pc", ts_ms);
+        let ok = self.server_handle.send_command(DesktopCommand::Clipboard {
+            text: txt,
+            ts_ms,
+            source: "pc".into(),
+        });
+        if show_toast {
+            if ok {
+                self.notify_desktop("Clipboard sent", "Pushed PC clipboard text to your phone.", "Clipboard", None);
+            } else {
+                self.notify_desktop("Phone offline", "Saved in pool — reconnect your phone to push clipboard text.", "Clipboard", None);
+            }
+        }
+        ok
+    }
+
     fn poll_clipboard(&mut self, ctx: &egui::Context) {
         if !self.settings.cross_device_copy_paste || self.capture.is_some() {
             return;
         }
         if self.last_clipboard_poll.elapsed() >= StdDuration::from_millis(1200) {
             self.last_clipboard_poll = Instant::now();
-            if let Some(txt) = platform::get_clipboard_text() {
-                if !txt.is_empty()
-                    && txt != self.last_clipboard
-                    && txt != self.data.clipboard_last_synced
-                {
-                    self.last_clipboard = txt.clone();
-                    self.data.clipboard_last_synced = txt.clone();
-                    let _ = self.db.save_clipboard(&txt, "pc_to_phone");
-                    self.server_handle.send_command(DesktopCommand::Clipboard { text: txt });
-                }
-            }
+            self.push_pc_clipboard_to_pool(false, false);
         }
         ctx.request_repaint_after(StdDuration::from_millis(1200));
     }
@@ -863,6 +926,11 @@ impl RustLinkApp {
                         self.queue_outgoing_file(&p);
                     }
                 }
+                crate::tray::TrayAction::ClipboardChanged => {
+                    if self.settings.cross_device_copy_paste && self.capture.is_none() {
+                        self.push_pc_clipboard_to_pool(false, false);
+                    }
+                }
                 crate::tray::TrayAction::Quit => {
                     self.allow_quit = true;
                     self.stop_live_stream();
@@ -916,6 +984,10 @@ impl RustLinkApp {
         self.data.photos.clear();
         self.data.browser_history.clear();
         self.data.clipboard_last_synced.clear();
+        self.data.clipboard_last_ts_ms = 0;
+        self.data.clipboard_last_source.clear();
+        self.data.clipboard_history.clear();
+        self.clipboard_seeded_devices.clear();
         self.data.audio.active = false;
         self.messages_ui.selected_thread_id = None;
         self.messages_ui.pending_attachment = None;
@@ -1049,16 +1121,11 @@ impl RustLinkApp {
                         d.last_updated = Local::now();
                     }
                     if connected {
-                        // PC clipboard takes priority on initial connection; sync it to mobile first.
+                        // PC clipboard takes priority on the first connection per device;
+                        // on reconnects, only push if the PC clipboard changed so newer phone clips win.
                         if self.settings.cross_device_copy_paste && self.capture.is_none() {
-                            if let Some(txt) = platform::get_clipboard_text() {
-                                if !txt.is_empty() {
-                                    self.last_clipboard = txt.clone();
-                                    self.data.clipboard_last_synced = txt.clone();
-                                    let _ = self.db.save_clipboard(&txt, "pc_to_phone");
-                                    self.server_handle.send_command(DesktopCommand::Clipboard { text: txt });
-                                }
-                            }
+                            let is_first_connect = self.clipboard_seeded_devices.insert(device_id.clone());
+                            self.push_pc_clipboard_to_pool(is_first_connect, false);
                         }
                         if self.settings.primary_device_id.as_deref() != Some(device_id.as_str()) {
                             self.clear_synced_phone_data();
@@ -1433,13 +1500,44 @@ impl RustLinkApp {
                     self.data.recalc_unread();
                     self.notify_desktop(&format!("{app_name}: {title}"), &body, "Notifications", Some(&app_name));
                 }
-                ServerEvent::IncomingClipboard { text } => {
-                    if self.settings.cross_device_copy_paste && text != self.last_clipboard {
-                        let _ = platform::set_clipboard_text(&text);
-                        self.data.clipboard_last_synced = text.clone();
-                        self.last_clipboard = text.clone();
-                        let _ = self.db.save_clipboard(&text, "phone_to_pc");
-                        self.notify_desktop("Clipboard synced", "Copied text from your paired phone.", "Clipboard", None);
+                ServerEvent::IncomingClipboard { text, ts_ms } => {
+                    if self.settings.cross_device_copy_paste && !text.trim().is_empty() {
+                        let eff_ts = if ts_ms > 0 {
+                            ts_ms
+                        } else {
+                            Local::now().timestamp_millis()
+                        };
+                        let already_same = text == self.last_clipboard
+                            && eff_ts <= self.data.clipboard_last_ts_ms;
+                        if !already_same {
+                            let prev_pool = self.data.clipboard_last_synced.clone();
+                            let mut set_ok = platform::set_clipboard_text(&text);
+                            if !set_ok {
+                                std::thread::sleep(StdDuration::from_millis(60));
+                                set_ok = platform::set_clipboard_text(&text);
+                            }
+                            if set_ok {
+                                self.last_clipboard = text.clone();
+                            }
+                            self.record_clipboard_pool(text.clone(), "phone", eff_ts);
+                            let preview: String = text.lines().next().unwrap_or("").chars().take(60).collect();
+                            let suffix = if text.chars().count() > 60 { "…" } else { "" };
+                            if !set_ok {
+                                self.notify_desktop(
+                                    "Clipboard pool updated",
+                                    "Windows clipboard was busy — open Shared clipboard pool to copy.",
+                                    "Clipboard",
+                                    None,
+                                );
+                            } else if text != prev_pool {
+                                self.notify_desktop(
+                                    "Clipboard synced",
+                                    &format!("From phone: {preview}{suffix}"),
+                                    "Clipboard",
+                                    None,
+                                );
+                            }
+                        }
                     }
                 }
                 ServerEvent::IncomingCallEvent {
@@ -1911,18 +2009,8 @@ impl eframe::App for RustLinkApp {
                             self.server_handle.send_command(DesktopCommand::SyncNow);
                             self.notify_desktop("Sync requested", "Asked connected phone to refresh messages, calls, contacts, and apps.", "Sync", None);
                         }
-                        if icon_square_btn(ui, icons::CLIPBOARD, 32.0, false, self.has_fluent_icons, p, "Push clipboard to phone") {
-                            if let Some(txt) = platform::get_clipboard_text() {
-                                self.last_clipboard = txt.clone();
-                                self.data.clipboard_last_synced = txt.clone();
-                                let _ = self.db.save_clipboard(&txt, "pc_to_phone");
-                                let ok = self.server_handle.send_command(DesktopCommand::Clipboard { text: txt });
-                                if ok {
-                                    self.notify_desktop("Clipboard sent", "Pushed PC clipboard text to your phone.", "Clipboard", None);
-                                } else {
-                                    self.notify_desktop("Phone offline", "Reconnect your phone to push clipboard text.", "Clipboard", None);
-                                }
-                            }
+                        if icon_square_btn(ui, icons::CLIPBOARD, 32.0, self.show_clipboard_pool, self.has_fluent_icons, p, "Shared clipboard pool") {
+                            self.show_clipboard_pool = !self.show_clipboard_pool;
                         }
                     });
                 });
@@ -2483,6 +2571,50 @@ impl eframe::App for RustLinkApp {
             self.notify_desktop("File send failed", &err, "File transfer", None);
         }
         dialogs::render_browser_history_window(ui.ctx(), &mut self.show_browser_history, &self.data, p);
+        let clip_act = dialogs::render_clipboard_pool_window(
+            ui.ctx(),
+            &mut self.show_clipboard_pool,
+            &self.data,
+            self.settings.cross_device_copy_paste,
+            p,
+        );
+        if clip_act.toggle_auto_sync {
+            self.settings.cross_device_copy_paste = !self.settings.cross_device_copy_paste;
+            let _ = self.settings.save();
+            let msg = if self.settings.cross_device_copy_paste {
+                "Shared clipboard auto-sync enabled."
+            } else {
+                "Shared clipboard auto-sync paused."
+            };
+            self.notify_desktop("Clipboard sync", msg, "Clipboard", None);
+        }
+        if clip_act.push_pc {
+            self.push_pc_clipboard_to_pool(true, true);
+        }
+        if let Some(txt) = clip_act.copy_text {
+            if platform::set_clipboard_text(&txt) {
+                self.last_clipboard = txt;
+                self.notify_desktop("Copied", "Copied pool item to Windows clipboard.", "Clipboard", None);
+            } else {
+                self.notify_desktop("Copy failed", "Windows clipboard is currently busy.", "Clipboard", None);
+            }
+        }
+        if let Some(txt) = clip_act.send_text {
+            let ts_ms = Local::now().timestamp_millis();
+            self.last_clipboard = txt.clone();
+            let _ = platform::set_clipboard_text(&txt);
+            self.record_clipboard_pool(txt.clone(), "pc", ts_ms);
+            let ok = self.server_handle.send_command(DesktopCommand::Clipboard {
+                text: txt,
+                ts_ms,
+                source: "pc".into(),
+            });
+            if ok {
+                self.notify_desktop("Clipboard sent", "Sent pool item to your phone.", "Clipboard", None);
+            } else {
+                self.notify_desktop("Phone offline", "Reconnect your phone to send this item.", "Clipboard", None);
+            }
+        }
         if dialogs::render_active_call_overlay(ui.ctx(), &mut self.active_call, self.has_fluent_icons, p) {
             self.server_handle.send_command(DesktopCommand::EndCall);
         }

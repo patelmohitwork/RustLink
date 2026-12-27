@@ -158,10 +158,11 @@ class SecureStore(context: Context) {
         prefs.edit().putString("settings_json", o.toString()).apply()
     }
 
-    fun saveLastClipboard(text: String, ts: Long) {
+    fun saveLastClipboard(text: String, ts: Long, source: String = "phone") {
         prefs.edit()
             .putString("clip_enc", encryptString(text))
             .putLong("clip_ms", ts)
+            .putString("clip_source", source)
             .apply()
     }
 
@@ -169,4 +170,18 @@ class SecureStore(context: Context) {
         val enc = prefs.getString("clip_enc", null) ?: return "" to 0L
         return (decryptString(enc) ?: "") to prefs.getLong("clip_ms", 0L)
     }
+
+    fun loadClipboardState(): Triple<String, Long, String> {
+        val enc = prefs.getString("clip_enc", null) ?: return Triple("", 0L, "")
+        val txt = decryptString(enc) ?: ""
+        val ts = prefs.getLong("clip_ms", 0L)
+        val src = prefs.getString("clip_source", "") ?: ""
+        return Triple(txt, ts, src)
+    }
+
+    fun setPendingClipboardPush(pending: Boolean) {
+        prefs.edit().putBoolean("clip_pending_push", pending).apply()
+    }
+
+    fun isPendingClipboardPush(): Boolean = prefs.getBoolean("clip_pending_push", false)
 }

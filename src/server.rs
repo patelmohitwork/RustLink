@@ -157,6 +157,7 @@ pub enum ServerEvent {
     },
     IncomingClipboard {
         text: String,
+        ts_ms: i64,
     },
     IncomingCallEvent {
         name: String,
@@ -208,7 +209,11 @@ pub enum DesktopCommand {
     SetDnd { enabled: bool },
     SetRinger { mode: String },
     AudioControl { action: String },
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+        ts_ms: i64,
+        source: String,
+    },
     FileAvailable {
         id: String,
         filename: String,
@@ -1085,7 +1090,11 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                     }
                     "clipboard" => {
                         if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
-                            let _ = state.tx_to_ui.send(ServerEvent::IncomingClipboard { text: text.to_string() });
+                            let ts_ms = v.get("ts_ms").and_then(|x| x.as_i64()).unwrap_or(0);
+                            let _ = state.tx_to_ui.send(ServerEvent::IncomingClipboard {
+                                text: text.to_string(),
+                                ts_ms,
+                            });
                         }
                     }
                     "call_event" => {

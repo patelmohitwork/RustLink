@@ -95,6 +95,8 @@ class RustLinkSyncService : Service() {
     @Volatile
     private var lastRemoteClipboard = ""
     @Volatile
+    private var lastRemoteWriteMs = 0L
+    @Volatile
     private var stoppedByUser = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -111,10 +113,12 @@ class RustLinkSyncService : Service() {
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         val store = (application as RustLinkApp).store
         if (!store.loadSettings().clipboardSync) return@OnPrimaryClipChangedListener
+        if (System.currentTimeMillis() - lastRemoteWriteMs < 600L) return@OnPrimaryClipChangedListener
         val txt = AppUtils.getClipboardText(this)
-        if (txt.isNotBlank() && txt != lastRemoteClipboard && _state.value.connected) {
-            lastRemoteClipboard = txt
-            pushClipboard(this, txt)
+        val prevPool = store.loadLastClipboard().first
+        if (txt.isNotBlank() && txt != lastRemoteClipboard && txt != prevPool) {
+            val clipTs = AppUtils.getClipboardTimestamp(this)
+            pushClipboard(this, txt, tsMs = clipTs, force = false)
         }
     }
 
@@ -174,7 +178,8 @@ class RustLinkSyncService : Service() {
         instance = this
         ensureChannel()
         val store = (application as RustLinkApp).store
-        val (clip, clipMs) = store.loadLastClipboard()
+        val (clip, clipMs, clipSrc) = store.loadClipboardState()
+        lastRemoteClipboard = clip
         activePc = store.getActivePc()
         _state.update {
             it.copy(
@@ -182,7 +187,8 @@ class RustLinkSyncService : Service() {
                 activePcName = activePc?.name ?: "No PC paired",
                 activeBtMac = activePc?.btMac,
                 lastClipboard = clip,
-                lastClipboardMs = clipMs
+                lastClipboardMs = clipMs,
+                lastClipboardSource = clipSrc
             )
         }
         registerBattery()
@@ -639,6 +645,22 @@ class RustLinkSyncService : Service() {
                         val (pct, chg) = AppUtils.getBatteryStatus(this@RustLinkSyncService)
                         lastBattery = pct to chg
                         sendStatusUpdate(pct, chg)
+                        val store = (application as RustLinkApp).store
+                        if (store.isPendingClipboardPush() && store.loadSettings().clipboardSync) {
+                            val (pendingText, pendingTs, _) = store.loadClipboardState()
+                            if (pendingText.isNotBlank()) {
+                                val sent = sendJson(
+                                    JSONObject()
+                                        .put("type", "clipboard")
+                                        .put("text", pendingText)
+                                        .put("ts_ms", if (pendingTs > 0L) pendingTs else System.currentTimeMillis())
+                                        .put("source", "phone")
+                                )
+                                if (sent) store.setPendingClipboardPush(false)
+                            } else {
+                                store.setPendingClipboardPush(false)
+                            }
+                        }
                         syncPendingPcFiles(updatedPc, host.endpoint.ip)
                         schedulePhoneSync(debounceMs = 300L, includePhotos = true)
                     }
@@ -694,20 +716,34 @@ class RustLinkSyncService : Service() {
         when (obj.optString("type")) {
             "clipboard" -> {
                 val txt = obj.optString("text")
-                if (settings.clipboardSync && txt.isNotEmpty()) {
+                if (settings.clipboardSync && txt.isNotBlank()) {
+                    val tsMs = obj.optLong("ts_ms", 0L).let { if (it > 0L) it else System.currentTimeMillis() }
+                    val (prevText, prevTs, _) = store.loadClipboardState()
+                    // Do not overwrite a newer queued phone copy waiting to flush.
+                    if (store.isPendingClipboardPush() && prevTs > tsMs && prevText.isNotBlank()) {
+                        return
+                    }
+                    val changed = txt != prevText
                     lastRemoteClipboard = txt
-                    val now = System.currentTimeMillis()
-                    AppUtils.setClipboardText(this, txt)
-                    store.saveLastClipboard(txt, now)
-                    _state.update { it.copy(lastClipboard = txt, lastClipboardMs = now) }
-                    val preview = if (txt.length > 60) "${txt.take(60)}…" else txt
-                    postActivityNotification(
-                        this,
-                        id = 2202,
-                        title = "Clipboard updated from PC",
-                        body = preview,
-                        iconRes = R.drawable.ic_clipboard
-                    )
+                    lastRemoteWriteMs = System.currentTimeMillis()
+                    if (changed) {
+                        AppUtils.setClipboardText(this, txt)
+                    }
+                    store.saveLastClipboard(txt, tsMs, source = "pc")
+                    store.setPendingClipboardPush(false)
+                    _state.update {
+                        it.copy(lastClipboard = txt, lastClipboardMs = tsMs, lastClipboardSource = "pc")
+                    }
+                    if (changed) {
+                        val preview = if (txt.length > 60) "${txt.take(60)}…" else txt
+                        postActivityNotification(
+                            this,
+                            id = 2202,
+                            title = "Clipboard updated from PC",
+                            body = preview,
+                            iconRes = R.drawable.ic_clipboard
+                        )
+                    }
                 }
             }
             "send_message" -> {
@@ -1137,12 +1173,64 @@ class RustLinkSyncService : Service() {
             _transfersTick.update { it + 1 }
         }
 
-        fun pushClipboard(context: Context, text: String): Boolean {
+        fun markClipboardKnown(text: String) {
+            instance?.let {
+                it.lastRemoteClipboard = text
+                it.lastRemoteWriteMs = System.currentTimeMillis()
+            }
+        }
+
+        fun pushClipboard(
+            context: Context,
+            text: String,
+            tsMs: Long = System.currentTimeMillis(),
+            force: Boolean = false
+        ): Boolean {
             if (text.isBlank()) return false
-            val now = System.currentTimeMillis()
-            (context.applicationContext as RustLinkApp).store.saveLastClipboard(text, now)
-            _state.update { it.copy(lastClipboard = text, lastClipboardMs = now) }
-            return sendEvent(JSONObject().put("type", "clipboard").put("text", text))
+            val store = (context.applicationContext as RustLinkApp).store
+            if (!force && !store.loadSettings().clipboardSync) return false
+            val effTs = if (tsMs > 0L) tsMs else System.currentTimeMillis()
+            instance?.let {
+                it.lastRemoteClipboard = text
+                it.lastRemoteWriteMs = System.currentTimeMillis()
+            }
+            store.saveLastClipboard(text, effTs, source = "phone")
+            _state.update {
+                it.copy(lastClipboard = text, lastClipboardMs = effTs, lastClipboardSource = "phone")
+            }
+            val sent = sendEvent(
+                JSONObject()
+                    .put("type", "clipboard")
+                    .put("text", text)
+                    .put("ts_ms", effTs)
+                    .put("source", "phone")
+            )
+            store.setPendingClipboardPush(!sent)
+            return sent
+        }
+
+        /**
+         * Reads the Android system clipboard while an Activity has window focus
+         * (permitted on Android 10–16) and syncs any new phone-copied text into the shared pool.
+         */
+        fun syncFocusedClipboard(context: Context): Boolean {
+            val store = (context.applicationContext as RustLinkApp).store
+            if (!store.loadSettings().clipboardSync) return false
+            val txt = AppUtils.getClipboardText(context)
+            if (txt.isBlank()) return false
+            val clipTs = AppUtils.getClipboardTimestamp(context)
+            val (poolText, poolMs, poolSource) = store.loadClipboardState()
+            if (txt == poolText) return false
+            if (txt == instance?.lastRemoteClipboard) return false
+            // Guard against an older Android system clip resurrecting over a newer shared-pool item.
+            // Use strict timestamp comparison for phone-sourced items (same clock) and 5s skew margin for PC.
+            if (clipTs > 0L && poolMs > 0L) {
+                val skewMargin = if (poolSource == "pc") 5_000L else 0L
+                if (clipTs + skewMargin <= poolMs) {
+                    return false
+                }
+            }
+            return pushClipboard(context, txt, tsMs = clipTs, force = false)
         }
 
         fun ringPc(): Boolean = sendEvent(

@@ -149,6 +149,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            // Brief delay ensures Android 12–16 ClipboardService has registered focus for this window.
+            b.root.postDelayed({
+                if (!isFinishing && !isDestroyed && hasWindowFocus()) {
+                    if (RustLinkSyncService.syncFocusedClipboard(this)) {
+                        toast("Phone clipboard synced to PC")
+                    }
+                }
+            }, 150L)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         stopCameraScanner()
@@ -190,8 +204,9 @@ class MainActivity : AppCompatActivity() {
                             toast("Connect to a PC first")
                         }
                     } else {
-                        RustLinkSyncService.pushClipboard(this, text)
-                        toast("Pushed shared text to PC clipboard")
+                        val sent = RustLinkSyncService.pushClipboard(this, text, force = true)
+                        AppUtils.setClipboardText(this, text)
+                        toast(if (sent) "Shared text synced to PC clipboard" else "Saved to shared pool — will sync when connected")
                     }
                 }
             }
@@ -347,11 +362,21 @@ class MainActivity : AppCompatActivity() {
                 settings = settings.copy(clipboardSync = checked)
                 store.saveSettings(settings)
                 updateClipboardTile()
-                toast(if (checked) "Clipboard auto-sync enabled" else "Clipboard auto-sync paused")
+                if (checked) {
+                    val synced = RustLinkSyncService.syncFocusedClipboard(this)
+                    toast(if (synced) "Auto-sync enabled • clipboard pushed to PC" else "Clipboard auto-sync enabled")
+                } else {
+                    toast("Clipboard auto-sync paused")
+                }
             }
         }
         b.btnCopyClip.setOnClickListener {
-            val txt = b.txtClipBody.text.toString()
+            val txt = RustLinkSyncService.state.value.lastClipboard
+            if (txt.isEmpty()) {
+                toast("Shared clipboard is empty")
+                return@setOnClickListener
+            }
+            RustLinkSyncService.markClipboardKnown(txt)
             AppUtils.setClipboardText(this, txt)
             b.txtCopyClip.text = "Copied"
             b.txtCopyClip.postDelayed({ b.txtCopyClip.text = "Copy text" }, 1400)
@@ -362,8 +387,10 @@ class MainActivity : AppCompatActivity() {
                 toast("Phone clipboard is empty")
                 return@setOnClickListener
             }
-            val ok = RustLinkSyncService.pushClipboard(this, clip)
-            b.txtPushClip.text = if (ok) "Pushed!" else "Offline"
+            val clipTs = AppUtils.getClipboardTimestamp(this)
+            val ok = RustLinkSyncService.pushClipboard(this, clip, tsMs = clipTs, force = true)
+            b.txtPushClip.text = if (ok) "Pushed!" else "Queued"
+            toast(if (ok) "Pushed phone clipboard to PC" else "Saved to shared pool — will push when connected")
             b.txtPushClip.postDelayed({ b.txtPushClip.text = "Push mine" }, 1400)
         }
         b.btnSendFile.setOnClickListener { pickFileLauncher.launch(arrayOf("*/*")) }
@@ -942,7 +969,12 @@ class MainActivity : AppCompatActivity() {
 
         if (st.lastClipboard.isNotEmpty()) {
             b.txtClipBody.text = st.lastClipboard
-            b.txtClipTime.text = AppUtils.relativeTime(st.lastClipboardMs)
+            val src = when (st.lastClipboardSource) {
+                "pc" -> "From PC • "
+                "phone" -> "From phone • "
+                else -> ""
+            }
+            b.txtClipTime.text = "$src${AppUtils.relativeTime(st.lastClipboardMs)}"
         }
 
         if (st.nowPlayingTitle.isNotBlank()) {

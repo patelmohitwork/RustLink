@@ -29,15 +29,24 @@ object AppUtils {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
-    fun getClipboardText(context: Context): String {
+    fun getClipboardText(context: Context): String = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        return cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-    }
+        val clip = cm.primaryClip ?: return@runCatching ""
+        if (clip.itemCount <= 0) return@runCatching ""
+        clip.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+    }.getOrDefault("")
 
-    fun setClipboardText(context: Context, text: String) {
+    fun getClipboardTimestamp(context: Context): Long = runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val ts = cm.primaryClipDescription?.timestamp ?: 0L
+        if (ts > 0L) ts else System.currentTimeMillis()
+    }.getOrDefault(System.currentTimeMillis())
+
+    fun setClipboardText(context: Context, text: String): Boolean = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("RustLink", text))
-    }
+        true
+    }.getOrDefault(false)
 
     fun queryDisplayName(context: Context, uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)

@@ -502,15 +502,38 @@ impl EncryptedDb {
             }
         }
 
-        // Latest clipboard item
-        if let Ok(enc) = conn.query_row(
-            "SELECT text_enc FROM clipboard_history ORDER BY id DESC LIMIT 1",
-            [],
-            |r| r.get::<_, String>(0),
+        // Shared clipboard pool history (newest first, up to 20 items)
+        data.clipboard_history.clear();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT text_enc, direction, timestamp FROM clipboard_history ORDER BY id DESC LIMIT 20",
         ) {
-            if let Ok(txt) = self.vault.decrypt_str(&enc) {
-                data.clipboard_last_synced = txt;
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for (enc, direction, ts_s) in rows.flatten() {
+                    if let Ok(txt) = self.vault.decrypt_str(&enc) {
+                        let source = if direction == "phone_to_pc" {
+                            "phone".to_string()
+                        } else {
+                            "pc".to_string()
+                        };
+                        data.clipboard_history.push(crate::state::ClipboardPoolItem {
+                            text: txt,
+                            source,
+                            timestamp: parse_dt(&ts_s),
+                        });
+                    }
+                }
             }
+        }
+        if let Some(latest) = data.clipboard_history.first() {
+            data.clipboard_last_synced = latest.text.clone();
+            data.clipboard_last_ts_ms = latest.timestamp.timestamp_millis();
+            data.clipboard_last_source = latest.source.clone();
         }
 
         // Synced installed apps (override base only when DB has rows)
@@ -910,12 +933,19 @@ impl EncryptedDb {
         Ok(())
     }
 
-    pub fn save_clipboard(&self, text: &str, direction: &str) -> Result<(), String> {
+    pub fn save_clipboard(&self, text: &str, direction: &str, ts_ms: i64) -> Result<(), String> {
         let enc = self.vault.encrypt_str(text)?;
+        let ts = if ts_ms > 0 {
+            chrono::DateTime::from_timestamp_millis(ts_ms)
+                .map(|d| d.with_timezone(&Local))
+                .unwrap_or_else(Local::now)
+        } else {
+            Local::now()
+        };
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
         conn.execute(
             "INSERT INTO clipboard_history (text_enc, direction, timestamp) VALUES (?1,?2,?3)",
-            params![enc, direction, Local::now().to_rfc3339()],
+            params![enc, direction, ts.to_rfc3339()],
         )
         .map_err(|e| format!("save_clipboard failed: {e}"))?;
         Ok(())

@@ -7,6 +7,7 @@ pub enum TrayAction {
     OpenControlScreen,
     ToggleStartup,
     ShareFiles,
+    ClipboardChanged,
     Quit,
 }
 
@@ -44,6 +45,7 @@ mod imp {
     const WM_LBUTTONUP: UINT = 0x0202;
     const WM_LBUTTONDBLCLK: UINT = 0x0203;
     const WM_RBUTTONUP: UINT = 0x0205;
+    const WM_CLIPBOARDUPDATE: UINT = 0x031D;
     const WM_APP: UINT = 0x8000;
 
     const WM_TRAY_CALLBACK: UINT = WM_APP + 41;
@@ -203,6 +205,8 @@ mod imp {
             prc_rect: *const c_void,
         ) -> BOOL;
         fn GetCursorPos(lp_point: *mut POINT) -> BOOL;
+        fn AddClipboardFormatListener(h_wnd: HWND) -> BOOL;
+        fn RemoveClipboardFormatListener(h_wnd: HWND) -> BOOL;
     }
 
     #[link(name = "shell32")]
@@ -531,9 +535,17 @@ mod imp {
                 }
                 return 0;
             }
+            WM_CLIPBOARDUPDATE => {
+                if let Some(ctx) = get_tray_ctx() {
+                    let _ = ctx.tx.send(TrayAction::ClipboardChanged);
+                    ctx.egui_ctx.request_repaint();
+                }
+                return 0;
+            }
             WM_RUSTLINK_DESTROY => {
                 let nid = new_nid(hwnd);
                 unsafe {
+                    RemoveClipboardFormatListener(hwnd);
                     Shell_NotifyIconW(NIM_DELETE, &nid);
                     DestroyWindow(hwnd);
                 }
@@ -542,6 +554,7 @@ mod imp {
             WM_DESTROY => {
                 let nid = new_nid(hwnd);
                 unsafe {
+                    RemoveClipboardFormatListener(hwnd);
                     Shell_NotifyIconW(NIM_DELETE, &nid);
                     PostQuitMessage(0);
                 }
@@ -632,6 +645,7 @@ mod imp {
                     nid.h_icon = icon;
                     write_tip(&mut nid.sz_tip, "RustLink — Running in background");
                     Shell_NotifyIconW(NIM_ADD, &nid);
+                    AddClipboardFormatListener(hwnd);
 
                     let mut msg = MSG {
                         hwnd: 0,

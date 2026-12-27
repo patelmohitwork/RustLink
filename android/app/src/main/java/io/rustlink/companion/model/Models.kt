@@ -259,6 +259,7 @@ data class ConnectionUiState(
     val statusText: String = "Tap QR scanner to link a PC",
     val lastClipboard: String = "",
     val lastClipboardMs: Long = 0L,
+    val lastClipboardSource: String = "",
     val nowPlayingTitle: String = "No media playing",
     val nowPlayingSub: String = "Synced to PC rail",
     val nowPlayingPlaying: Boolean = false,

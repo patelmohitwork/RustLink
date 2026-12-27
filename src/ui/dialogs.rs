@@ -2,7 +2,7 @@ use crate::icons::{self, icon_text};
 use crate::platform;
 use crate::settings::{AppSettings, BannerPreviewMode};
 use crate::state::{format_bytes, relative_time, ActiveCall, AppData, FileTransferItem, ToastBanner};
-use crate::theme::{card_frame, secondary_button, semibold, Palette};
+use crate::theme::{card_frame, primary_button, secondary_button, semibold, Palette};
 use chrono::Local;
 use egui::{Align, Align2, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 use uuid::Uuid;
@@ -222,6 +222,138 @@ pub fn render_file_transfer_window(
                         ui.add_space(8.0);
                     }
                 });
+            }
+        });
+    *open = is_open;
+    actions
+}
+
+pub struct ClipboardPoolActions {
+    pub push_pc: bool,
+    pub copy_text: Option<String>,
+    pub send_text: Option<String>,
+    pub toggle_auto_sync: bool,
+}
+
+pub fn render_clipboard_pool_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    data: &AppData,
+    auto_sync: bool,
+    p: Palette,
+) -> ClipboardPoolActions {
+    let mut actions = ClipboardPoolActions {
+        push_pc: false,
+        copy_text: None,
+        send_text: None,
+        toggle_auto_sync: false,
+    };
+    if !*open {
+        return actions;
+    }
+    let mut is_open = *open;
+    egui::Window::new("Shared clipboard pool")
+        .open(&mut is_open)
+        .collapsible(false)
+        .resizable(false)
+        .fade_in(false)
+        .frame(crate::theme::modal_frame(p))
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(460.0)
+        .show(ctx, |ui| {
+            ui.set_width(424.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Push PC clipboard", p).clicked() {
+                    actions.push_pc = true;
+                }
+                if !data.clipboard_last_synced.is_empty()
+                    && secondary_button(ui, "Copy latest", p).clicked()
+                {
+                    actions.copy_text = Some(data.clipboard_last_synced.clone());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let lbl = if auto_sync { "Auto sync: On" } else { "Auto sync: Off" };
+                    let fill = if auto_sync { p.accent_soft } else { p.bg_surface };
+                    let text_col = if auto_sync { p.accent } else { p.text_secondary };
+                    let stroke_col = if auto_sync { p.accent } else { p.border };
+                    let resp = ui
+                        .add(
+                            egui::Button::new(semibold(lbl, 12.0, text_col))
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, stroke_col))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(egui::vec2(0.0, 32.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
+                        actions.toggle_auto_sync = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("PC copies sync live. Android 10–16 shares phone copies on app open, Push mine, or Share.")
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+            ui.add_space(10.0);
+
+            if data.clipboard_history.is_empty() {
+                card_frame(p).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("No clipboard items synced yet. Copy text on your PC or push from your phone.")
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
+                });
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for item in &data.clipboard_history {
+                            let is_phone = item.source == "phone";
+                            let src_lbl = if is_phone { "Phone" } else { "PC" };
+                            let src_col = if is_phone { p.success } else { p.accent };
+                            let preview: String = item.text.lines().take(2).collect::<Vec<_>>().join(" ");
+                            let preview = if preview.chars().count() > 140 {
+                                let cut: String = preview.chars().take(140).collect();
+                                format!("{cut}…")
+                            } else {
+                                preview
+                            };
+                            card_frame(p).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    egui::Frame::new()
+                                        .fill(Color32::from_rgba_unmultiplied(src_col.r(), src_col.g(), src_col.b(), 34))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(egui::Margin::symmetric(7, 2))
+                                        .show(ui, |ui| {
+                                            ui.label(semibold(src_lbl, 11.0, src_col));
+                                        });
+                                    ui.label(
+                                        RichText::new(relative_time(item.timestamp))
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if secondary_button(ui, "Send", p).clicked() {
+                                            actions.send_text = Some(item.text.clone());
+                                        }
+                                        if secondary_button(ui, "Copy", p).clicked() {
+                                            actions.copy_text = Some(item.text.clone());
+                                        }
+                                    });
+                                });
+                                ui.add_space(5.0);
+                                ui.label(RichText::new(preview).size(12.5).color(p.text_primary));
+                            });
+                            ui.add_space(8.0);
+                        }
+                    });
             }
         });
     *open = is_open;

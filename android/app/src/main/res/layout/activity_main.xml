@@ -777,7 +777,7 @@
                                 style="@style/RlCardSub"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="PC loads first on connect, then both sides sync" />
+                                android:text="PC syncs live; phone syncs on open, Push, or Share" />
                         </LinearLayout>
 
                         <com.google.android.material.materialswitch.MaterialSwitch

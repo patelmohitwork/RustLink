@@ -444,6 +444,13 @@ pub fn build_qr_matrix(data: &str) -> Vec<Vec<bool>> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ClipboardPoolItem {
+    pub text: String,
+    pub source: String,
+    pub timestamp: DateTime<Local>,
+}
+
 pub struct AppData {
     pub devices: Vec<DeviceInfo>,
     pub threads: Vec<MessageThread>,
@@ -456,6 +463,9 @@ pub struct AppData {
     pub browser_history: Vec<BrowserHistoryItem>,
     pub audio: AudioState,
     pub clipboard_last_synced: String,
+    pub clipboard_last_ts_ms: i64,
+    pub clipboard_last_source: String,
+    pub clipboard_history: Vec<ClipboardPoolItem>,
     pub adb_available: bool,
     pub adb_path: Option<String>,
     pub adb_devices: Vec<String>,
@@ -486,6 +496,9 @@ impl AppData {
                 progress: 0.0,
             },
             clipboard_last_synced: String::new(),
+            clipboard_last_ts_ms: 0,
+            clipboard_last_source: String::new(),
+            clipboard_history: Vec::new(),
             adb_available: false,
             adb_path: None,
             adb_devices: Vec::new(),
@@ -929,6 +942,9 @@ impl AppData {
                 progress: 0.38,
             },
             clipboard_last_synced: String::new(),
+            clipboard_last_ts_ms: 0,
+            clipboard_last_source: String::new(),
+            clipboard_history: Vec::new(),
             adb_available: false,
             adb_path: None,
             adb_devices: Vec::new(),
