@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    <a href="https://patelmohitwork.github.io/RustLink/"><strong>Website</strong></a> ·
+    <a href="https://rustlink.mohitpatel.work/"><strong>Website</strong></a> ·
     <a href="https://github.com/patelmohitwork/RustLink/releases/latest"><strong>Download</strong></a> ·
     <a href="#low-memory-benchmark">Benchmarks</a> ·
     <a href="#screenshots">Screenshots</a> ·
