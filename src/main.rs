@@ -101,8 +101,24 @@ fn main() -> eframe::Result<()> {
     let start_bg = launch.start_background && capture_dir.is_none();
     let initial_share_paths = launch.share_paths;
 
+    let renderer = match std::env::var("RUSTLINK_RENDERER")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wgpu" | "dx12" => eframe::Renderer::Wgpu,
+        "glow" | "gl" => eframe::Renderer::Glow,
+        _ => {
+            if platform::supports_opengl_2() {
+                eframe::Renderer::Glow
+            } else {
+                eframe::Renderer::Wgpu
+            }
+        }
+    };
+
     let native_options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("RustLink")
             .with_inner_size([1280.0, 820.0])
@@ -112,7 +128,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "RustLink",
         native_options,
         Box::new(move |cc| {
@@ -124,7 +140,18 @@ fn main() -> eframe::Result<()> {
                 initial_share_paths,
             )))
         }),
-    )
+    );
+    if let Err(ref err) = res {
+        platform::show_error_dialog(
+            "RustLink failed to start",
+            &format!(
+                "Could not initialize the graphics renderer ({renderer:?}).\n\n\
+                 Details: {err}\n\n\
+                 Try updating your display driver or setting RUSTLINK_RENDERER=wgpu."
+            ),
+        );
+    }
+    res
 }
 
 #[cfg(test)]

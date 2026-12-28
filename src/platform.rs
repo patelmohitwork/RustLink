@@ -406,6 +406,195 @@ pub fn trim_working_set() {
     }
 }
 
+/// Shows a native Windows error box so GUI-subsystem startup failures are never silent.
+pub fn show_error_dialog(title: &str, message: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, utype: u32) -> i32;
+        }
+        let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let m: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: Both buffers are NUL-terminated UTF-16 slices that outlive the call.
+        unsafe {
+            MessageBoxW(0, m.as_ptr(), t.as_ptr(), 0x0000_0010);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!("{title}: {message}");
+    }
+}
+
+/// Probes the system OpenGL version via a tiny hidden WGL context (<10 ms).
+/// Returns `true` when OpenGL 2.0+ is available (so `glow` can run at ~54 MB RAM),
+/// or `false` on Hyper-V / RDP / Basic Display Adapters exposing only OpenGL 1.1.
+pub fn supports_opengl_2() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::{c_char, c_void, CStr};
+
+        #[repr(C)]
+        struct PixelFormatDescriptor {
+            n_size: u16,
+            n_version: u16,
+            dw_flags: u32,
+            i_pixel_type: u8,
+            c_color_bits: u8,
+            c_red_bits: u8,
+            c_red_shift: u8,
+            c_green_bits: u8,
+            c_green_shift: u8,
+            c_blue_bits: u8,
+            c_blue_shift: u8,
+            c_alpha_bits: u8,
+            c_alpha_shift: u8,
+            c_accum_bits: u8,
+            c_accum_red_bits: u8,
+            c_accum_green_bits: u8,
+            c_accum_blue_bits: u8,
+            c_accum_alpha_bits: u8,
+            c_depth_bits: u8,
+            c_stencil_bits: u8,
+            c_aux_buffers: u8,
+            i_layer_type: u8,
+            b_reserved: u8,
+            dw_layer_mask: u32,
+            dw_visible_mask: u32,
+            dw_damage_mask: u32,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowExW(
+                ex_style: u32,
+                class_name: *const u16,
+                window_name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                w: i32,
+                h: i32,
+                parent: isize,
+                menu: isize,
+                instance: isize,
+                param: *const c_void,
+            ) -> isize;
+            fn DestroyWindow(hwnd: isize) -> i32;
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        }
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn ChoosePixelFormat(hdc: isize, pfd: *const PixelFormatDescriptor) -> i32;
+            fn SetPixelFormat(hdc: isize, format: i32, pfd: *const PixelFormatDescriptor) -> i32;
+        }
+        #[link(name = "opengl32")]
+        unsafe extern "system" {
+            fn wglCreateContext(hdc: isize) -> isize;
+            fn wglMakeCurrent(hdc: isize, hglrc: isize) -> i32;
+            fn wglDeleteContext(hglrc: isize) -> i32;
+            fn glGetString(name: u32) -> *const c_char;
+        }
+
+        const GL_VERSION: u32 = 0x1F02;
+        const PFD_DRAW_TO_WINDOW: u32 = 0x0000_0004;
+        const PFD_SUPPORT_OPENGL: u32 = 0x0000_0020;
+        const PFD_DOUBLEBUFFER: u32 = 0x0000_0001;
+
+        // SAFETY: Uses a temporary hidden STATIC window and cleans up all Win32/WGL handles.
+        unsafe {
+            let cls: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+            let title: [u16; 1] = [0];
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let hwnd = CreateWindowExW(
+                0,
+                cls.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                0,
+                0,
+                hinst,
+                std::ptr::null(),
+            );
+            if hwnd == 0 {
+                return false;
+            }
+            let hdc = GetDC(hwnd);
+            if hdc == 0 {
+                DestroyWindow(hwnd);
+                return false;
+            }
+            let pfd = PixelFormatDescriptor {
+                n_size: std::mem::size_of::<PixelFormatDescriptor>() as u16,
+                n_version: 1,
+                dw_flags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+                i_pixel_type: 0,
+                c_color_bits: 32,
+                c_red_bits: 0,
+                c_red_shift: 0,
+                c_green_bits: 0,
+                c_green_shift: 0,
+                c_blue_bits: 0,
+                c_blue_shift: 0,
+                c_alpha_bits: 0,
+                c_alpha_shift: 0,
+                c_accum_bits: 0,
+                c_accum_red_bits: 0,
+                c_accum_green_bits: 0,
+                c_accum_blue_bits: 0,
+                c_accum_alpha_bits: 0,
+                c_depth_bits: 24,
+                c_stencil_bits: 8,
+                c_aux_buffers: 0,
+                i_layer_type: 0,
+                b_reserved: 0,
+                dw_layer_mask: 0,
+                dw_visible_mask: 0,
+                dw_damage_mask: 0,
+            };
+            let pf = ChoosePixelFormat(hdc, &pfd);
+            let mut ok = false;
+            if pf != 0 && SetPixelFormat(hdc, pf, &pfd) != 0 {
+                let ctx = wglCreateContext(hdc);
+                if ctx != 0 {
+                    if wglMakeCurrent(hdc, ctx) != 0 {
+                        let ptr = glGetString(GL_VERSION);
+                        if !ptr.is_null()
+                            && let Ok(ver) = CStr::from_ptr(ptr).to_str()
+                        {
+                            let major = ver
+                                .split(|c: char| !c.is_ascii_digit())
+                                .find(|s| !s.is_empty())
+                                .and_then(|s| s.parse::<u32>().ok())
+                                .unwrap_or(0);
+                            ok = major >= 2;
+                        }
+                        wglMakeCurrent(0, 0);
+                    }
+                    wglDeleteContext(ctx);
+                }
+            }
+            ReleaseDC(hwnd, hdc);
+            DestroyWindow(hwnd);
+            ok
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 pub fn build_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
     if let Ok(img) = image::load_from_memory(LOGO_PNG) {

@@ -51,7 +51,7 @@
   ];
 
   const FEATURES = [
-    { area: "windows", title: "Low-memory glow desktop app", desc: "Switched from wgpu to OpenGL (glow) with LTO, single thumbnail worker, 36-texture LRU cache, and tray working-set trimming.", tags: ["Windows", "54 MB RAM"] },
+    { area: "windows", title: "Low-memory glow + DX12 VM fallback", desc: "Runs OpenGL (glow) at ~54 MB RAM on real GPUs with LTO, single thumbnail worker, and 36-texture LRU cache, and auto-falls back to DX12/WARP (wgpu) on Hyper-V VMs, RDP, or Basic Display Adapters lacking OpenGL 2.0+.", tags: ["Windows", "54 MB RAM"] },
     { area: "windows", title: "Persistent system tray & single-instance guard", desc: "Stays running in the tray until shutdown via Local\\RustLinkSingleInstance, optional Windows startup entry (off by default), and WM_QUERYENDSESSION handling.", tags: ["Windows", "Tray"] },
     { area: "windows", title: "Messages with auto mark-as-read", desc: "Opening a thread marks it read persistently on PC until a newer message arrives and dismisses the matching notification on Android.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Calls history, dialer & Ring PC alert", desc: "Filterable call log, contact-matched dialer keypad, native Android call handoff, and a pulsing Ringing this PC overlay with looping winmm.dll alert audio.", tags: ["Windows", "Android"] },

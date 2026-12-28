@@ -1,13 +1,16 @@
 [package]
 name = "rustlink"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Clean-room Rust companion desktop app inspired by Windows Phone Link with TLS + AES-256-GCM + DPAPI security"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "clipboard", "links", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wgpu_no_default_features", "clipboard", "links", "default_fonts"] }
 egui = { version = "0.38.0", default-features = false, features = ["default_fonts"] }
+# DX12-only fallback when OpenGL 2.0+ is unavailable (e.g. Hyper-V VMs, RDP, Basic Display Adapter).
+# Never initialized on GPUs with OpenGL 2.0+, preserving ~54 MB RAM via glow.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 axum = { version = "0.8", features = ["ws", "multipart"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
