@@ -348,7 +348,7 @@ fn classify_and_filter_endpoints(
     ips: &[RawIpRecord],
     adapters: &[RawAdapterRecord],
 ) -> HostEndpoints {
-    let bt_mac = adapters.iter().find_map(|a| {
+    let mut bt_mac = adapters.iter().find_map(|a| {
         let name = a.name.to_lowercase();
         let desc = a.description.to_lowercase();
         let media = a.media_type.to_lowercase();
@@ -358,6 +358,9 @@ fn classify_and_filter_endpoints(
             None
         }
     });
+    if bt_mac.is_none() {
+        bt_mac = crate::bt_discovery::local_bt_radio_mac();
+    }
 
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();

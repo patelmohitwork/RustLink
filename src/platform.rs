@@ -595,6 +595,87 @@ pub fn supports_opengl_2() -> bool {
     }
 }
 
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub download_url: String,
+}
+
+fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean
+        .split(['.', '-', '+'])
+        .filter_map(|p| p.parse::<u32>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// Checks GitHub Releases API for a newer RustLink version using Windows' built-in
+/// `curl.exe` with `CREATE_NO_WINDOW` (zero console flash, zero extra crate bloat).
+pub fn check_latest_github_release() -> Result<UpdateCheckResult, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let mut cmd = std::process::Command::new("curl.exe");
+    cmd.args([
+        "-sL",
+        "--max-time",
+        "10",
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-H",
+        "User-Agent: RustLink-Desktop",
+        "https://api.github.com/repos/patelmohitwork/RustLink/releases/latest",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("GitHub API request failed ({})", out.status));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("Invalid GitHub API response: {e}"))?;
+    let tag = v
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .ok_or_else(|| "No published release found yet.".to_string())?;
+    let latest_clean = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = v
+        .get("html_url")
+        .and_then(|x| x.as_str())
+        .unwrap_or("https://github.com/patelmohitwork/RustLink/releases/latest")
+        .to_string();
+    let download_url = v
+        .get("assets")
+        .and_then(|x| x.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|a| {
+                    a.get("name")
+                        .and_then(|n| n.as_str())
+                        .is_some_and(|n| n.ends_with("-windows-x64.zip"))
+                })
+                .and_then(|a| a.get("browser_download_url"))
+                .and_then(|u| u.as_str())
+        })
+        .unwrap_or(&release_url)
+        .to_string();
+    let has_update = parse_semver_tuple(&latest_clean) > parse_semver_tuple(&current);
+    Ok(UpdateCheckResult {
+        current_version: current,
+        latest_version: latest_clean,
+        has_update,
+        download_url,
+    })
+}
+
 pub fn build_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
     if let Ok(img) = image::load_from_memory(LOGO_PNG) {

@@ -23,6 +23,10 @@ pub struct SecurityInfo<'a> {
     pub endpoints: &'a [crate::network::NetworkEndpoint],
     pub bt_mac: Option<&'a str>,
     pub missing_cert_sans: bool,
+    pub bt_status_detail: &'a str,
+    pub update_status: &'a str,
+    pub update_checking: bool,
+    pub update_download_url: Option<&'a str>,
 }
 
 pub struct SettingsActions {
@@ -38,6 +42,7 @@ pub struct SettingsActions {
     pub refresh_audit_log: bool,
     pub startup_changed: Option<bool>,
     pub primary_changed: Option<String>,
+    pub check_updates: bool,
     pub quit_app: bool,
     pub toast: Option<(String, String)>,
 }
@@ -66,6 +71,7 @@ pub fn render_settings(
         refresh_audit_log: false,
         startup_changed: None,
         primary_changed: None,
+        check_updates: false,
         quit_app: false,
         toast: None,
     };
@@ -980,13 +986,29 @@ fn render_updates_about(
     ui.add_space(8.0);
     card_frame(p).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("RustLink 0.1.0").size(16.0).strong().color(p.text_primary));
+        let cur_ver = env!("CARGO_PKG_VERSION");
+        ui.label(RichText::new(format!("RustLink {cur_ver}")).size(16.0).strong().color(p.text_primary));
         ui.label(RichText::new("Clean-room Rust companion desktop application built with egui/eframe, Tokio, Axum, rustls (TLS 1.2/1.3), AES-256-GCM, Windows DPAPI, and SQLite.").size(12.5).color(p.text_secondary));
+        if !sec.bt_status_detail.is_empty() {
+            ui.add_space(4.0);
+            ui.label(mono(format!("Bluetooth: {}", sec.bt_status_detail), 11.0, p.text_muted));
+        }
+        if !sec.update_status.is_empty() {
+            ui.add_space(6.0);
+            let col = if sec.update_download_url.is_some() { p.accent } else { p.text_secondary };
+            ui.label(RichText::new(sec.update_status).size(12.5).color(col));
+        }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if ui.button("Check for updates").clicked() {
-                actions.toast = Some(("Up to date".into(), "RustLink 0.1.0 is the latest local build.".into()));
+            let btn_lbl = if sec.update_checking { "Checking…" } else { "Check for updates" };
+            if ui.add_enabled(!sec.update_checking, egui::Button::new(btn_lbl)).clicked() {
+                actions.check_updates = true;
+            }
+            if let Some(url) = sec.update_download_url {
+                if primary_button(ui, "Download update", p).clicked() {
+                    platform::open_path_or_url(url);
+                }
             }
             if ui.button("Export diagnostics JSON").clicked() {
                 actions.export_diagnostics = true;

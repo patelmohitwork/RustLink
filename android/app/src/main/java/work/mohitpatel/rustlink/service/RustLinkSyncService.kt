@@ -1006,12 +1006,14 @@ class RustLinkSyncService : Service() {
     }
 
     private fun sendStatusUpdate(batteryPct: Int, charging: Boolean) {
+        val btReady = EndpointProber.isBluetoothReadyForPc(this, activePc?.btMac)
         sendJson(
             JSONObject()
                 .put("type", "status")
                 .put("battery_percent", batteryPct)
                 .put("charging", charging)
                 .put("wifi_connected", AppUtils.isWifiConnected(this))
+                .put("bluetooth_ready", btReady)
         )
     }
 

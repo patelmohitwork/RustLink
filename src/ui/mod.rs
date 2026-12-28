@@ -100,6 +100,13 @@ pub struct RustLinkApp {
     allow_quit: bool,
     pending_initial_hide: bool,
     shown_bg_notice: bool,
+    bt_rfcomm_active: bool,
+    bt_status_detail: String,
+    update_rx: mpsc::UnboundedReceiver<Result<platform::UpdateCheckResult, String>>,
+    update_tx: mpsc::UnboundedSender<Result<platform::UpdateCheckResult, String>>,
+    update_checking: bool,
+    update_status: String,
+    update_download_url: Option<String>,
     _rt: tokio::runtime::Runtime,
     capture: Option<CaptureState>,
 }
@@ -288,6 +295,7 @@ impl RustLinkApp {
         let init_clip = platform::get_clipboard_text().unwrap_or_default();
 
         let (adb_tx, adb_rx) = mpsc::unbounded_channel();
+        let (update_tx, update_rx) = mpsc::unbounded_channel();
         let adb_input_tx = adb::spawn_input_worker();
         let adb_screen_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let init_palette = Palette::for_mode(settings.effective_is_dark(system_is_dark), None);
@@ -369,10 +377,20 @@ impl RustLinkApp {
             allow_quit: false,
             pending_initial_hide: start_background,
             shown_bg_notice: start_background,
+            bt_rfcomm_active: false,
+            bt_status_detail: String::new(),
+            update_rx,
+            update_tx,
+            update_checking: false,
+            update_status: String::new(),
+            update_download_url: None,
             _rt: rt,
             capture,
         };
         app.trigger_adb_scan();
+        if !is_capture {
+            app.trigger_update_check();
+        }
         if !is_capture {
             for p in initial_share_paths {
                 if p.exists() && p.is_file() {
@@ -586,6 +604,18 @@ impl RustLinkApp {
                 },
             )));
         }
+    }
+
+    fn trigger_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_status = "Checking GitHub Releases…".into();
+        let tx = self.update_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(platform::check_latest_github_release());
+        });
     }
 
     fn trigger_adb_scan(&self) {
@@ -1050,6 +1080,13 @@ impl RustLinkApp {
                     self.data.last_status_note = message;
                     self.refresh_audit();
                 }
+                ServerEvent::BluetoothStatus { active, detail } => {
+                    self.bt_rfcomm_active = active;
+                    self.bt_status_detail = detail;
+                    if let Some(d) = self.data.active_device_mut(self.settings.primary_device_id.as_deref()) {
+                        d.bluetooth_connected = active;
+                    }
+                }
                 ServerEvent::DevicePaired {
                     device_id,
                     token,
@@ -1077,7 +1114,7 @@ impl RustLinkApp {
                         wifi_connected: true,
                         wifi_name: "Local Wi-Fi (TLS)".into(),
                         cellular_bars: 4,
-                        bluetooth_connected: false,
+                        bluetooth_connected: self.bt_rfcomm_active,
                         dnd_enabled: false,
                         ringer_mode: RingerMode::Sound,
                         connected: true,
@@ -1151,6 +1188,7 @@ impl RustLinkApp {
                     battery_percent,
                     charging,
                     wifi_connected,
+                    bluetooth_ready,
                 } => {
                     let mut low_bat_name: Option<String> = None;
                     let mut updated_dev: Option<DeviceInfo> = None;
@@ -1158,6 +1196,9 @@ impl RustLinkApp {
                         d.battery_percent = battery_percent;
                         d.charging = charging;
                         d.wifi_connected = wifi_connected;
+                        if let Some(bt_ok) = bluetooth_ready {
+                            d.bluetooth_connected = self.bt_rfcomm_active && bt_ok;
+                        }
                         d.last_updated = Local::now();
                         updated_dev = Some(d.clone());
                         if battery_percent <= 20 && !charging && self.settings.notifications_low_battery_toast {
@@ -1738,6 +1779,34 @@ impl RustLinkApp {
             }
         }
 
+        while let Ok(res) = self.update_rx.try_recv() {
+            self.update_checking = false;
+            match res {
+                Ok(info) => {
+                    if info.has_update {
+                        self.update_status = format!(
+                            "Update available: v{} (you have v{})",
+                            info.latest_version, info.current_version
+                        );
+                        self.update_download_url = Some(info.download_url);
+                        self.notify_desktop(
+                            "RustLink update available",
+                            &format!("Version v{} is ready to download from Settings → Updates & About.", info.latest_version),
+                            "Updates",
+                            None,
+                        );
+                    } else {
+                        self.update_status = format!("Up to date (v{})", info.current_version);
+                        self.update_download_url = None;
+                    }
+                }
+                Err(e) => {
+                    self.update_status = format!("Update check failed: {e}");
+                    self.update_download_url = None;
+                }
+            }
+        }
+
         while let Ok(res) = self.adb_scan_rx.try_recv() {
             match res {
                 AdbPollResult::Devices {
@@ -1764,7 +1833,7 @@ impl RustLinkApp {
                                 wifi_connected: true,
                                 wifi_name: "ADB".into(),
                                 cellular_bars: 4,
-                                bluetooth_connected: false,
+                                bluetooth_connected: self.bt_rfcomm_active,
                                 dnd_enabled: false,
                                 ringer_mode: RingerMode::Sound,
                                 connected: true,
@@ -2393,6 +2462,10 @@ impl eframe::App for RustLinkApp {
                         endpoints: &self.host_endpoints.endpoints,
                         bt_mac: self.host_endpoints.bt_mac.as_deref(),
                         missing_cert_sans,
+                        bt_status_detail: &self.bt_status_detail,
+                        update_status: &self.update_status,
+                        update_checking: self.update_checking,
+                        update_download_url: self.update_download_url.as_deref(),
                     };
                     let act = settings_view::render_settings(
                         ui,
@@ -2410,6 +2483,9 @@ impl eframe::App for RustLinkApp {
                     }
                     if act.open_shortcuts {
                         self.show_shortcuts = true;
+                    }
+                    if act.check_updates {
+                        self.trigger_update_check();
                     }
                     if act.update_download_dir {
                         self.server_handle.update_download_dir(PathBuf::from(&self.settings.file_transfer_folder));

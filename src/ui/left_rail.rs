@@ -95,10 +95,18 @@ pub fn render_left_rail(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let bt_col = if dev.bluetooth_connected { p.text_secondary } else { p.text_muted };
-                    ui.label(icon_text(icons::BLUETOOTH, 11.5, bt_col, has_icons));
+                    let bt_col = if dev.bluetooth_connected { p.accent } else { p.text_muted };
+                    let bt_tip = if dev.bluetooth_connected {
+                        "Bluetooth RFCOMM IP discovery ready"
+                    } else {
+                        "Bluetooth RFCOMM unavailable (enable BT & grant Nearby devices on phone)"
+                    };
+                    ui.label(icon_text(icons::BLUETOOTH, 11.5, bt_col, has_icons))
+                        .on_hover_text(bt_tip);
                     let wifi_col = if dev.wifi_connected { p.text_secondary } else { p.text_muted };
-                    ui.label(icon_text(icons::WIFI, 11.5, wifi_col, has_icons));
+                    let wifi_tip = if dev.wifi_connected { "Wi-Fi / network active" } else { "Network offline" };
+                    ui.label(icon_text(icons::WIFI, 11.5, wifi_col, has_icons))
+                        .on_hover_text(wifi_tip);
                 });
             });
 

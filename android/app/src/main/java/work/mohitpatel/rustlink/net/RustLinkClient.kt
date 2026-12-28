@@ -54,6 +54,14 @@ data class DownloadResult(
     val verified: Boolean
 )
 
+data class AppUpdateInfo(
+    val currentVersion: String,
+    val latestVersion: String,
+    val hasUpdate: Boolean,
+    val releaseUrl: String,
+    val apkDownloadUrl: String
+)
+
 object RustLinkClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -296,6 +304,62 @@ object RustLinkClient {
                     val actualSha = md.digest().joinToString("") { "%02x".format(it) }
                     val verified = expectedSha.isEmpty() || actualSha == expectedSha
                     DownloadResult(locationLabel, totalBytes, actualSha, verified)
+                }
+            }
+        } finally {
+            shutdownTempClient(client)
+        }
+    }
+
+    private fun parseSemver(raw: String): Triple<Int, Int, Int> {
+        val parts = raw.trim().trimStart('v', 'V')
+            .split('.', '-', '+')
+            .mapNotNull { it.toIntOrNull() }
+        return Triple(
+            parts.getOrElse(0) { 0 },
+            parts.getOrElse(1) { 0 },
+            parts.getOrElse(2) { 0 }
+        )
+    }
+
+    suspend fun checkLatestRelease(currentVersion: String): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        try {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://api.github.com/repos/patelmohitwork/RustLink/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "RustLink-Android")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val tag = obj.optString("tag_name").trim()
+                    if (tag.isEmpty()) error("No published release found")
+                    val latest = tag.trimStart('v', 'V')
+                    val releaseUrl = obj.optString(
+                        "html_url",
+                        "https://github.com/patelmohitwork/RustLink/releases/latest"
+                    )
+                    var apkUrl = releaseUrl
+                    val assets = obj.optJSONArray("assets")
+                    if (assets != null) {
+                        for (i in 0 until assets.length()) {
+                            val a = assets.optJSONObject(i) ?: continue
+                            if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
+                                apkUrl = a.optString("browser_download_url", releaseUrl)
+                                break
+                            }
+                        }
+                    }
+                    val (c0, c1, c2) = parseSemver(currentVersion)
+                    val (l0, l1, l2) = parseSemver(latest)
+                    val newer = l0 > c0 || (l0 == c0 && l1 > c1) || (l0 == c0 && l1 == c1 && l2 > c2)
+                    AppUpdateInfo(currentVersion, latest, newer, releaseUrl, apkUrl)
                 }
             }
         } finally {

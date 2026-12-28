@@ -7,14 +7,15 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
-import work.mohitpatel.rustlink.model.EndpointKind
-import work.mohitpatel.rustlink.model.NetworkEndpoint
-import work.mohitpatel.rustlink.model.ProbeResultRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
+import work.mohitpatel.rustlink.model.EndpointKind
+import work.mohitpatel.rustlink.model.NetworkEndpoint
+import work.mohitpatel.rustlink.model.ProbeResultRow
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.DatagramPacket
@@ -24,6 +25,17 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+sealed class BtDiscoveryResult {
+    data class Ok(val endpoints: List<NetworkEndpoint>, val mode: String) : BtDiscoveryResult()
+    data object PermissionMissing : BtDiscoveryResult()
+    data object NoAdapter : BtDiscoveryResult()
+    data object BluetoothOff : BtDiscoveryResult()
+    data object NotPaired : BtDiscoveryResult()
+    data class Failed(val reason: String) : BtDiscoveryResult()
+}
 
 data class DiscoveredHost(
     val endpoint: NetworkEndpoint,
@@ -78,17 +90,48 @@ object EndpointProber {
 
         // Fallback 2: Bluetooth RFCOMM IP-update query (handles switching to a completely different network).
         if (context != null && !btMac.isNullOrBlank() && expectedFpHex.isNotBlank()) {
-            val btDiscovered = discoverViaBluetooth(context, btMac, expectedFpHex)
-                .filterNot { triedIps.contains(it.ip) }
-                .distinctBy { it.ip }
-                .sortedWith(compareBy({ it.kind.priority }, { it.ip }))
-            if (btDiscovered.isNotEmpty()) {
-                val startIdx = ordered.size
-                ordered.addAll(btDiscovered)
-                btDiscovered.forEach { states.add(ProbeResultRow(it, "pending")) }
-                onProgress(states.toList())
-                probeList(ordered, states, port, expectedFpHex, triedIps, onProgress, startIdx)
-                    ?.let { return@withContext it }
+            val btEp = NetworkEndpoint(EndpointKind.OTHER, "Bluetooth RFCOMM", btMac)
+            val btIdx = ordered.size
+            states.add(ProbeResultRow(btEp, "checking"))
+            onProgress(states.toList())
+            when (val btRes = testBluetoothDiscovery(context, btMac, expectedFpHex)) {
+                is BtDiscoveryResult.Ok -> {
+                    states[btIdx] = ProbeResultRow(btEp, "reachable")
+                    val btDiscovered = btRes.endpoints
+                        .filterNot { triedIps.contains(it.ip) }
+                        .distinctBy { it.ip }
+                        .sortedWith(compareBy({ it.kind.priority }, { it.ip }))
+                    if (btDiscovered.isNotEmpty()) {
+                        val startIdx = ordered.size
+                        ordered.addAll(btDiscovered)
+                        btDiscovered.forEach { states.add(ProbeResultRow(it, "pending")) }
+                        onProgress(states.toList())
+                        probeList(ordered, states, port, expectedFpHex, triedIps, onProgress, startIdx)
+                            ?.let { return@withContext it }
+                    } else {
+                        onProgress(states.toList())
+                    }
+                }
+                is BtDiscoveryResult.PermissionMissing -> {
+                    states[btIdx] = ProbeResultRow(btEp, "permission_missing")
+                    onProgress(states.toList())
+                }
+                is BtDiscoveryResult.BluetoothOff -> {
+                    states[btIdx] = ProbeResultRow(btEp, "bt_off")
+                    onProgress(states.toList())
+                }
+                is BtDiscoveryResult.NotPaired -> {
+                    states[btIdx] = ProbeResultRow(btEp, "not_paired")
+                    onProgress(states.toList())
+                }
+                is BtDiscoveryResult.NoAdapter -> {
+                    states[btIdx] = ProbeResultRow(btEp, "no_adapter")
+                    onProgress(states.toList())
+                }
+                is BtDiscoveryResult.Failed -> {
+                    states[btIdx] = ProbeResultRow(btEp, "unreachable")
+                    onProgress(states.toList())
+                }
             }
         }
         null
@@ -256,43 +299,107 @@ object EndpointProber {
     }
 
     @SuppressLint("MissingPermission")
-    private fun discoverViaBluetooth(
-        context: Context,
-        btMac: String,
-        expectedFpHex: String
-    ): List<NetworkEndpoint> {
+    fun isBluetoothReadyForPc(context: Context, btMac: String?): Boolean {
+        if (btMac.isNullOrBlank()) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
-            return emptyList()
+            return false
         }
-        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return emptyList()
-        val adapter = bm.adapter ?: return emptyList()
-        if (!adapter.isEnabled) return emptyList()
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
+        val adapter = bm.adapter ?: return false
+        if (!adapter.isEnabled) return false
+        val norm = btMac.trim().uppercase()
+        return runCatching { adapter.bondedDevices.any { it.address.equals(norm, ignoreCase = true) } }
+            .getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun testBluetoothDiscovery(
+        context: Context,
+        btMac: String,
+        expectedFpHex: String
+    ): BtDiscoveryResult = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w("RustLinkBT", "BLUETOOTH_CONNECT permission missing")
+            return@withContext BtDiscoveryResult.PermissionMissing
+        }
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            ?: return@withContext BtDiscoveryResult.NoAdapter
+        val adapter = bm.adapter ?: return@withContext BtDiscoveryResult.NoAdapter
+        if (!adapter.isEnabled) {
+            Log.w("RustLinkBT", "Bluetooth adapter is off")
+            return@withContext BtDiscoveryResult.BluetoothOff
+        }
 
         val wantFp = expectedFpHex.lowercase()
         val normalizedMac = btMac.trim().uppercase()
-        val found = LinkedHashMap<String, NetworkEndpoint>()
-        runCatching {
-            val device = adapter.getRemoteDevice(normalizedMac)
-            device.createRfcommSocketToServiceRecord(RUSTLINK_BT_UUID).use { socket ->
-                adapter.cancelDiscovery()
-                socket.connect()
-                val line = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).readLine()
-                    ?: return emptyList()
-                val obj = JSONObject(line)
-                if (obj.optString("app") != "RustLink") return emptyList()
-                val replyFp = obj.optString("cert_fingerprint_hex").lowercase()
-                if (replyFp.isNotEmpty() && replyFp != wantFp) return emptyList()
-                val arr = obj.optJSONArray("endpoints") ?: return emptyList()
-                for (j in 0 until arr.length()) {
-                    arr.optJSONObject(j)?.let { epJson ->
-                        val ep = NetworkEndpoint.fromJson(epJson)
-                        found.putIfAbsent(ep.ip, ep)
-                    }
+        val isBonded = runCatching {
+            adapter.bondedDevices.any { it.address.equals(normalizedMac, ignoreCase = true) }
+        }.getOrDefault(false)
+        if (!isBonded) {
+            Log.w("RustLinkBT", "PC $normalizedMac is not paired in Android Bluetooth settings")
+            return@withContext BtDiscoveryResult.NotPaired
+        }
+
+        val device = runCatching { adapter.getRemoteDevice(normalizedMac) }.getOrElse {
+            return@withContext BtDiscoveryResult.Failed("Invalid BT MAC: $normalizedMac")
+        }
+
+        var lastError = "Connection failed"
+        for ((mode, insecure) in listOf("secure" to false, "insecure" to true)) {
+            val watchdog = Executors.newSingleThreadScheduledExecutor()
+            try {
+                val socket = if (insecure) {
+                    device.createInsecureRfcommSocketToServiceRecord(RUSTLINK_BT_UUID)
+                } else {
+                    device.createRfcommSocketToServiceRecord(RUSTLINK_BT_UUID)
                 }
+                val timeoutTask = watchdog.schedule({
+                    runCatching { socket.close() }
+                }, 6, TimeUnit.SECONDS)
+                try {
+                    adapter.cancelDiscovery()
+                    socket.connect()
+                    val line = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).readLine()
+                    timeoutTask.cancel(false)
+                    if (line.isNullOrBlank()) {
+                        lastError = "Empty RFCOMM response ($mode)"
+                        Log.w("RustLinkBT", lastError)
+                        continue
+                    }
+                    val obj = JSONObject(line)
+                    if (obj.optString("app") != "RustLink") {
+                        lastError = "Unexpected RFCOMM app response"
+                        continue
+                    }
+                    val replyFp = obj.optString("cert_fingerprint_hex").lowercase()
+                    if (wantFp.isNotEmpty() && replyFp.isNotEmpty() && replyFp != wantFp) {
+                        return@withContext BtDiscoveryResult.Failed("TLS fingerprint mismatch over BT")
+                    }
+                    val arr = obj.optJSONArray("endpoints") ?: return@withContext BtDiscoveryResult.Failed("No endpoints in BT payload")
+                    val found = LinkedHashMap<String, NetworkEndpoint>()
+                    for (j in 0 until arr.length()) {
+                        arr.optJSONObject(j)?.let { epJson ->
+                            val ep = NetworkEndpoint.fromJson(epJson)
+                            found.putIfAbsent(ep.ip, ep)
+                        }
+                    }
+                    Log.i("RustLinkBT", "BT RFCOMM ($mode) returned ${found.keys}")
+                    return@withContext BtDiscoveryResult.Ok(found.values.toList(), mode)
+                } finally {
+                    timeoutTask.cancel(false)
+                    runCatching { socket.close() }
+                }
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+                Log.w("RustLinkBT", "RFCOMM $mode failed: $lastError")
+            } finally {
+                watchdog.shutdownNow()
             }
         }
-        return found.values.toList()
+        BtDiscoveryResult.Failed(lastError)
     }
 }

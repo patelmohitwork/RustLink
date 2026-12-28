@@ -122,6 +122,7 @@ pub enum ServerEvent {
         battery_percent: u8,
         charging: bool,
         wifi_connected: bool,
+        bluetooth_ready: Option<bool>,
     },
     IncomingMessage {
         sender: String,
@@ -198,6 +199,10 @@ pub enum ServerEvent {
     },
     ServerError {
         message: String,
+    },
+    BluetoothStatus {
+        active: bool,
+        detail: String,
     },
 }
 
@@ -417,6 +422,8 @@ pub fn spawn_companion_server(
             actual_port,
             disc_fp_hex.clone(),
             disc_endpoints.clone(),
+            tx_to_ui.clone(),
+            ctx.clone(),
         );
         tokio::spawn(async move {
             let Ok(udp) = tokio::net::UdpSocket::bind(("0.0.0.0", disc_port)).await else {
@@ -1025,11 +1032,13 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                         let battery_percent = v.get("battery_percent").and_then(|x| x.as_u64()).unwrap_or(85) as u8;
                         let charging = v.get("charging").and_then(|x| x.as_bool()).unwrap_or(false);
                         let wifi_connected = v.get("wifi_connected").and_then(|x| x.as_bool()).unwrap_or(true);
+                        let bluetooth_ready = v.get("bluetooth_ready").and_then(|x| x.as_bool());
                         let _ = state.tx_to_ui.send(ServerEvent::StatusUpdate {
                             device_id: device_id.to_string(),
                             battery_percent: battery_percent.min(100),
                             charging,
                             wifi_connected,
+                            bluetooth_ready,
                         });
                     }
                     "message" => {

@@ -21,6 +21,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import work.mohitpatel.rustlink.BuildConfig
 import work.mohitpatel.rustlink.R
 import work.mohitpatel.rustlink.RustLinkApp
 import work.mohitpatel.rustlink.databinding.ActivityMainBinding
@@ -33,6 +34,7 @@ import work.mohitpatel.rustlink.model.PairingPayload
 import work.mohitpatel.rustlink.model.ThemeMode
 import work.mohitpatel.rustlink.model.TransferKind
 import work.mohitpatel.rustlink.model.TransferRecord
+import work.mohitpatel.rustlink.net.BtDiscoveryResult
 import work.mohitpatel.rustlink.net.EndpointProber
 import work.mohitpatel.rustlink.net.RustLinkClient
 import work.mohitpatel.rustlink.security.SecureStore
@@ -110,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         settings = store.loadSettings()
 
         b.txtDeviceModel.text = Build.MODEL
+        b.txtAppVersion.text = "RustLink Android ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})"
         bindHeaderAndNav()
         bindDevicesPanel()
         bindSharePanel()
@@ -133,6 +136,7 @@ class MainActivity : AppCompatActivity() {
         refreshPermissionBadges()
         handleIncomingIntent(intent)
         showScreen(Screen.DEVICES)
+        checkAppUpdate(silentIfCurrent = true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -718,7 +722,11 @@ class MainActivity : AppCompatActivity() {
             }
             val clickAction = {
                 if (entry.granted) {
-                    toast("${entry.title} is already granted")
+                    if (entry.title.startsWith("Nearby devices")) {
+                        runBluetoothSelfTest()
+                    } else {
+                        toast("${entry.title} is already granted")
+                    }
                 } else {
                     entry.onRequest()
                 }
@@ -909,6 +917,62 @@ class MainActivity : AppCompatActivity() {
             refreshPairedPcsList()
             RustLinkSyncService.start(this, reconnect = true)
             toast("Unpaired ${active.name}")
+        }
+
+        b.btnCheckUpdate.setOnClickListener {
+            checkAppUpdate(silentIfCurrent = false)
+        }
+    }
+
+    private fun runBluetoothSelfTest() {
+        val pc = store.getActivePc()
+        val mac = pc?.btMac
+        if (pc == null || mac.isNullOrBlank()) {
+            toast("Pair with a PC that has Bluetooth first")
+            return
+        }
+        toast("Testing Bluetooth RFCOMM to $mac…")
+        lifecycleScope.launch {
+            val msg = when (val res = EndpointProber.testBluetoothDiscovery(this@MainActivity, mac, pc.fpHex)) {
+                is BtDiscoveryResult.Ok -> "Bluetooth OK (${res.mode}): ${res.endpoints.joinToString { it.ip }}"
+                BtDiscoveryResult.PermissionMissing -> "Grant Nearby devices (Bluetooth) permission"
+                BtDiscoveryResult.NoAdapter -> "No Bluetooth adapter on phone"
+                BtDiscoveryResult.BluetoothOff -> "Turn on Bluetooth first"
+                BtDiscoveryResult.NotPaired -> "Pair $mac in Android Bluetooth settings first"
+                is BtDiscoveryResult.Failed -> "Bluetooth failed: ${res.reason}"
+            }
+            toast(msg)
+        }
+    }
+
+    private fun checkAppUpdate(silentIfCurrent: Boolean) {
+        b.btnCheckUpdate.isEnabled = false
+        b.txtUpdateStatus.text = "Checking GitHub Releases…"
+        lifecycleScope.launch {
+            val res = RustLinkClient.checkLatestRelease(BuildConfig.VERSION_NAME)
+            b.btnCheckUpdate.isEnabled = true
+            res.onSuccess { info ->
+                if (info.hasUpdate) {
+                    b.txtUpdateStatus.text = "Update available: v${info.latestVersion} (installed v${info.currentVersion})"
+                    b.btnDownloadUpdate.visibility = View.VISIBLE
+                    b.btnDownloadUpdate.setOnClickListener {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkDownloadUrl)))
+                        }.onFailure {
+                            toast("Could not open browser for update")
+                        }
+                    }
+                    toast("RustLink v${info.latestVersion} update available!")
+                } else {
+                    b.txtUpdateStatus.text = "Up to date (v${info.currentVersion})"
+                    b.btnDownloadUpdate.visibility = View.GONE
+                    if (!silentIfCurrent) toast("You're on the latest version (v${info.currentVersion})")
+                }
+            }.onFailure { err ->
+                b.txtUpdateStatus.text = "Update check failed: ${err.message}"
+                b.btnDownloadUpdate.visibility = View.GONE
+                if (!silentIfCurrent) toast("Update check failed: ${err.message}")
+            }
         }
     }
 
