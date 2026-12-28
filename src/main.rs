@@ -117,7 +117,7 @@ fn main() -> eframe::Result<()> {
         }
     };
 
-    let native_options = eframe::NativeOptions {
+    let mut native_options = eframe::NativeOptions {
         renderer,
         viewport: egui::ViewportBuilder::default()
             .with_title("RustLink")
@@ -127,6 +127,11 @@ fn main() -> eframe::Result<()> {
             .with_icon(icon),
         ..Default::default()
     };
+    if renderer == eframe::Renderer::Wgpu {
+        // Keep DX12/WARP software rendering calm during window moves and avoid queuing redundant frames.
+        native_options.wgpu_options.surface.present_mode = wgpu::PresentMode::Fifo;
+        native_options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
+    }
 
     let res = eframe::run_native(
         "RustLink",

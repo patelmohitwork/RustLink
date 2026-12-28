@@ -831,7 +831,11 @@ impl RustLinkApp {
             self.last_clipboard_poll = Instant::now();
             self.push_pc_clipboard_to_pool(false, false);
         }
-        ctx.request_repaint_after(StdDuration::from_millis(1200));
+        // On Windows, `tray.rs` listens for WM_CLIPBOARDUPDATE via AddClipboardFormatListener,
+        // so we don't wake the UI/GPU every 1.2s when idle (huge win on Hyper-V/WARP VMs).
+        if self.tray.is_none() {
+            ctx.request_repaint_after(StdDuration::from_millis(1200));
+        }
     }
 
     fn update_window_title(&mut self, ctx: &egui::Context) {

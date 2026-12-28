@@ -1,6 +1,6 @@
 [package]
 name = "rustlink"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Clean-room Rust companion desktop app inspired by Windows Phone Link with TLS + AES-256-GCM + DPAPI security"
 license = "MIT"
