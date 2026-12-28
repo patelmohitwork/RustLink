@@ -73,6 +73,7 @@ pub fn show_control_viewport(ctx: &egui::Context, shared: Arc<ControlWindowShare
         .with_min_inner_size([320.0, 560.0])
         .with_decorations(false)
         .with_transparent(true)
+        .with_has_shadow(false)
         .with_resizable(true)
         .with_icon(icon);
 

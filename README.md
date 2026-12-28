@@ -164,7 +164,7 @@ Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk
 **Optional:** `adb` (USB/wireless phone control) and `ffmpeg` (H.264 screen streaming where supported).
 
 ```powershell
-# Run unit tests (15 tests)
+# Run unit tests (19 tests)
 cargo test
 
 # Build optimized low-memory release binary (~10.1 MB)
@@ -202,25 +202,25 @@ gradle -p .\android assembleRelease --no-daemon
 This project is actively evolving. Here is the honest checklist of known gaps and planned work:
 
 ### High Priority
-- [ ] **GitHub Actions CI & Releases:** Add automated workflows for `cargo test`, `cargo clippy`, Android release/debug builds, and publish signed `rustlink.exe` + `app-release.apk` assets via GitHub Releases.
+- [x] **GitHub Actions CI & Releases:** Automated builds for `rustlink.exe`, `RustLink-windows-x64.zip`, universal APK (`work.mohitpatel.rustlink`), and `SHA256SUMS.txt` on every `v*` tag.
+- [x] **Verified In-App OTA Updates (PC & Android):** Checks GitHub Releases API on startup / on demand, downloads updates over HTTPS, verifies the release asset's SHA-256 `digest` before installing, and launches the detached Windows self-updater or Android Package Installer.
+- [x] **Bluetooth RFCOMM IP-Change Fix (Android 12–16):** Removed unguarded `cancelDiscovery()` (`BLUETOOTH_SCAN` requirement) so bonded devices reconnect over RFCOMM with only `BLUETOOTH_CONNECT`.
+- [x] **Clean Sample Screenshots:** `--capture-dir` binds an ephemeral free port (`0`) so captures never show `"Port already in use"` toasts.
+- [x] **Clipboard Pool & Updater Unit Tests:** Added Rust tests for consecutive dedupe, 20-item capping, echo/stale-overwrite suppression, semver comparison, and SHA-256 digest parsing/verification.
+- [x] **Android Shared Clipboard Pool History:** Displays recent encrypted pool items (`PC` / `Phone` badges, tap to copy) inside **Share & Clipboard**.
 - [ ] **Android Release Signing Guide:** Document custom release keystore setup cleanly (without committing secrets) and add repeatable APK versioning.
 - [ ] **PC↔Phone Large-File Transfer Verification:** Benchmark large files (100 MB–2 GB), add live transfer speed/progress percentage, pause/cancel/resume, and verify reconnect recovery.
 - [ ] **True 30–60 fps Screen Streaming on ColorOS 16+:** Explore user-authorized `MediaProjection` or bundled `scrcpy`-style server streaming where OEMs block `adb shell screenrecord`.
 
 ### Desktop (Windows)
-- [ ] **Control Screen Floating Pill Rendering:** Fix dark gutter strips rendered behind transparent floating side/bottom pill windows in `eframe` on Windows.
-- [ ] **Refresh README Screenshots:** Re-capture `docs/screenshots/` on a free port so no capture shows a transient `"Port already in use"` toast.
 - [ ] **Native Windows Toast API:** Replace PowerShell-invoked toast notifications with direct WinRT / `windows-rs` toast calls for instant zero-spawn alerts.
 - [ ] **Installer & Package Managers:** Add MSI/Inno installer, Scoop manifest, and `winget` submission.
 - [ ] **Multi-Device Switching Polish:** Support viewing/switching between multiple paired phones cleanly with per-device settings and connection history.
 - [ ] **Classic Bluetooth HFP Audio Routing:** Route active phone call audio (mic/speaker) to Windows over Bluetooth HFP.
 - [ ] **Modern Windows 11 Share Sheet:** Package an optional signed MSIX sparse package so **Share with RustLink** appears directly in the modern Windows 11 Share flyout (not just **Show more options** / **Send to**).
-- [ ] **Clipboard Pool Unit Tests:** Add automated tests covering initial PC seeding, reconnect non-overwrite, timestamp conflict rules, and echo suppression.
 
 ### Android Companion
-- [ ] **Shared Clipboard History UI on Android:** Sync and show recent pool history entries (not just the latest item) inside the **Share & Clipboard** card.
 - [ ] **Zero-Tap Clipboard Option (Optional IME Companion):** Explore an optional standalone `InputMethodService` / keyboard companion for users who want zero-tap phone → PC clipboard sync without root or replacing Gboard via workarounds.
-- [ ] **Modernize `PhoneStateListener`:** Remove deprecated API 26–30 `PhoneStateListener` warning cleanly or isolate behind compat helper.
 - [ ] **Bluetooth IP-Change Sync Hardening:** Test and refine automatic RFCOMM IP updates across more OEM ROMs (Pixel, Samsung One UI, Xiaomi HyperOS, OnePlus ColorOS).
 - [ ] **Default-SMS Option (Optional):** Evaluate optional default-SMS role support if users want full `content://sms` `read=1` sync (currently only cancels mirrored notification on PC read).
 - [ ] **Android Automated Tests:** Add unit tests for `PairingPayload`, `EndpointProber`, clipboard timestamp conflict handling, and `SecureStore` serialization.

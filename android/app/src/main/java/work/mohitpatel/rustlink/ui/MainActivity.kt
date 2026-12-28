@@ -7,16 +7,21 @@ import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,9 +55,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: SecureStore
     private var settings = MobileSettings()
     private var qrScanner: QrScannerController? = null
+    private var pendingInstallApk: java.io.File? = null
+    private var lastRenderedClipMs = -1L
 
     private enum class Screen { DEVICES, SHARE, PERMISSIONS, QR, SETTINGS }
     private var activeScreen = Screen.DEVICES
+
+    private val unknownSourcesLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val pending = pendingInstallApk
+        if (pending != null && pending.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = null
+                launchApkInstaller(pending)
+            } else {
+                toast("Allow \"Install unknown apps\" for RustLink to apply the update")
+            }
+        }
+    }
 
     private val pickFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) uploadSelectedUri(uri, TransferKind.FILE)
@@ -133,6 +152,7 @@ class MainActivity : AppCompatActivity() {
         observeSyncState()
         refreshPairedPcsList()
         refreshTransfersList()
+        refreshClipboardHistory()
         refreshPermissionBadges()
         handleIncomingIntent(intent)
         showScreen(Screen.DEVICES)
@@ -947,19 +967,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkAppUpdate(silentIfCurrent: Boolean) {
         b.btnCheckUpdate.isEnabled = false
+        b.btnDownloadUpdate.isEnabled = false
         b.txtUpdateStatus.text = "Checking GitHub Releases…"
         lifecycleScope.launch {
             val res = RustLinkClient.checkLatestRelease(BuildConfig.VERSION_NAME)
             b.btnCheckUpdate.isEnabled = true
+            b.btnDownloadUpdate.isEnabled = true
             res.onSuccess { info ->
                 if (info.hasUpdate) {
-                    b.txtUpdateStatus.text = "Update available: v${info.latestVersion} (installed v${info.currentVersion})"
+                    val hasDigest = !info.apkSha256.isNullOrBlank()
+                    b.txtUpdateStatus.text = if (hasDigest) {
+                        "Update available: v${info.latestVersion} (installed v${info.currentVersion}) — SHA-256 verified install ready"
+                    } else {
+                        "Update available: v${info.latestVersion} (installed v${info.currentVersion})"
+                    }
+                    b.btnDownloadUpdate.text = if (hasDigest) "Install update" else "Download update"
                     b.btnDownloadUpdate.visibility = View.VISIBLE
                     b.btnDownloadUpdate.setOnClickListener {
-                        runCatching {
-                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkDownloadUrl)))
-                        }.onFailure {
-                            toast("Could not open browser for update")
+                        val digest = info.apkSha256
+                        if (!digest.isNullOrBlank()) {
+                            downloadAndInstallUpdate(info.apkDownloadUrl, digest, info.latestVersion)
+                        } else {
+                            runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkDownloadUrl)))
+                            }.onFailure {
+                                toast("Could not open browser for update")
+                            }
                         }
                     }
                     toast("RustLink v${info.latestVersion} update available!")
@@ -973,6 +1006,60 @@ class MainActivity : AppCompatActivity() {
                 b.btnDownloadUpdate.visibility = View.GONE
                 if (!silentIfCurrent) toast("Update check failed: ${err.message}")
             }
+        }
+    }
+
+    private fun downloadAndInstallUpdate(url: String, sha256: String, version: String) {
+        b.btnCheckUpdate.isEnabled = false
+        b.btnDownloadUpdate.isEnabled = false
+        b.btnDownloadUpdate.text = "Downloading…"
+        b.txtUpdateStatus.text = "Downloading v$version (0%)…"
+        lifecycleScope.launch {
+            val res = RustLinkClient.downloadAndVerifyUpdateApk(
+                context = this@MainActivity,
+                url = url,
+                expectedSha256 = sha256,
+                version = version,
+                onProgress = { pct ->
+                    runOnUiThread {
+                        b.txtUpdateStatus.text = "Downloading v$version ($pct%)…"
+                    }
+                }
+            )
+            b.btnCheckUpdate.isEnabled = true
+            b.btnDownloadUpdate.isEnabled = true
+            b.btnDownloadUpdate.text = "Install update"
+            res.onSuccess { apkFile ->
+                b.txtUpdateStatus.text = "SHA-256 verified v$version — ready to install"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApk = apkFile
+                    toast("Allow \"Install unknown apps\" for RustLink, then confirm install")
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    runCatching { unknownSourcesLauncher.launch(permIntent) }
+                        .onFailure { toast("Enable Install unknown apps in Android Settings") }
+                } else {
+                    launchApkInstaller(apkFile)
+                }
+            }.onFailure { err ->
+                b.txtUpdateStatus.text = "Update failed: ${err.message}"
+                toast("Update failed: ${err.message}")
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: java.io.File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure { err ->
+            toast("Could not launch installer: ${err.message}")
         }
     }
 
@@ -1025,8 +1112,8 @@ class MainActivity : AppCompatActivity() {
         b.btnHeroReconnect.visibility = if (!st.connected && hasPaired) View.VISIBLE else View.GONE
         b.txtHeroReconnect.text = if (st.connecting) "Connecting…" else "Refresh connection"
         b.txtHeroEndpoint.text = if (st.activeIpPort.isNotEmpty()) {
-            val btSuffix = st.activeBtMac?.let { "  •  BT $it" }.orEmpty()
-            "${st.activeIpPort}$btSuffix"
+            val btLine = st.activeBtMac?.let { "\nBT $it" }.orEmpty()
+            "${st.activeIpPort}$btLine"
         } else {
             "LAN → Wi-Fi → Tailscale/VPN"
         }
@@ -1039,6 +1126,10 @@ class MainActivity : AppCompatActivity() {
                 else -> ""
             }
             b.txtClipTime.text = "$src${AppUtils.relativeTime(st.lastClipboardMs)}"
+        }
+        if (st.lastClipboardMs != lastRenderedClipMs) {
+            lastRenderedClipMs = st.lastClipboardMs
+            refreshClipboardHistory()
         }
 
         if (st.nowPlayingTitle.isNotBlank()) {
@@ -1078,6 +1169,59 @@ class MainActivity : AppCompatActivity() {
                 RustLinkSyncService.start(this, reconnect = true)
             }
             b.otherPcsContainer.addView(row)
+        }
+    }
+
+    private fun refreshClipboardHistory() {
+        val items = store.loadClipboardHistory()
+        b.clipHistoryContainer.removeAllViews()
+        if (items.size <= 1) {
+            b.clipHistorySection.visibility = View.GONE
+            return
+        }
+        b.clipHistorySection.visibility = View.VISIBLE
+        val density = resources.displayMetrics.density
+        val padV = (7 * density).toInt()
+        val padH = (10 * density).toInt()
+        val gapB = (6 * density).toInt()
+        for ((text, _, src) in items.drop(1).take(6)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input)
+                setPadding(padH, padV, padH, padV)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = gapB }
+                isClickable = true
+                isFocusable = true
+            }
+            val badge = TextView(this).apply {
+                this.text = if (src == "pc") "PC" else "Phone"
+                textSize = 10.5f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.rl_primary))
+                setBackgroundResource(R.drawable.bg_icon_badge)
+                setPadding((7 * density).toInt(), (2 * density).toInt(), (7 * density).toInt(), (2 * density).toInt())
+            }
+            val label = TextView(this).apply {
+                this.text = text.replace('\n', ' ').trim()
+                textSize = 12f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.rl_text_muted))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = (8 * density).toInt()
+                }
+            }
+            row.addView(badge)
+            row.addView(label)
+            row.setOnClickListener {
+                RustLinkSyncService.markClipboardKnown(text)
+                AppUtils.setClipboardText(this, text)
+                toast("Copied pool item")
+            }
+            b.clipHistoryContainer.addView(row)
         }
     }
 

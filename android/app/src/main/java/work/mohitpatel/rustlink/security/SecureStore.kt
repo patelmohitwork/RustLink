@@ -164,6 +164,43 @@ class SecureStore(context: Context) {
             .putLong("clip_ms", ts)
             .putString("clip_source", source)
             .apply()
+        if (text.isNotBlank()) {
+            appendClipboardHistory(text, ts, source)
+        }
+    }
+
+    fun loadClipboardHistory(): List<Triple<String, Long, String>> {
+        val enc = prefs.getString("clip_history_enc", null) ?: return emptyList()
+        val json = decryptString(enc) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val t = o.optString("t")
+                    if (t.isNotBlank()) {
+                        add(Triple(t, o.optLong("ts", 0L), o.optString("s", "phone")))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun appendClipboardHistory(text: String, ts: Long, source: String) {
+        val current = loadClipboardHistory().toMutableList()
+        val first = current.firstOrNull()
+        if (first != null && first.first == text && first.third == source) {
+            current[0] = Triple(text, ts, source)
+        } else {
+            current.add(0, Triple(text, ts, source))
+        }
+        val trimmed = current.take(10)
+        val arr = JSONArray().apply {
+            trimmed.forEach { (t, m, s) ->
+                put(JSONObject().put("t", t).put("ts", m).put("s", s))
+            }
+        }
+        prefs.edit().putString("clip_history_enc", encryptString(arr.toString())).apply()
     }
 
     fun loadLastClipboard(): Pair<String, Long> {

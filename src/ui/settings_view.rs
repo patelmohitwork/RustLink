@@ -26,6 +26,8 @@ pub struct SecurityInfo<'a> {
     pub bt_status_detail: &'a str,
     pub update_status: &'a str,
     pub update_checking: bool,
+    pub update_downloading: bool,
+    pub update_can_install: bool,
     pub update_download_url: Option<&'a str>,
 }
 
@@ -43,6 +45,7 @@ pub struct SettingsActions {
     pub startup_changed: Option<bool>,
     pub primary_changed: Option<String>,
     pub check_updates: bool,
+    pub install_update: bool,
     pub quit_app: bool,
     pub toast: Option<(String, String)>,
 }
@@ -72,6 +75,7 @@ pub fn render_settings(
         startup_changed: None,
         primary_changed: None,
         check_updates: false,
+        install_update: false,
         quit_app: false,
         toast: None,
     };
@@ -999,14 +1003,38 @@ fn render_updates_about(
             ui.label(RichText::new(sec.update_status).size(12.5).color(col));
         }
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             let btn_lbl = if sec.update_checking { "Checking…" } else { "Check for updates" };
-            if ui.add_enabled(!sec.update_checking, egui::Button::new(btn_lbl)).clicked() {
+            if ui
+                .add_enabled(
+                    !sec.update_checking && !sec.update_downloading,
+                    egui::Button::new(btn_lbl),
+                )
+                .clicked()
+            {
                 actions.check_updates = true;
             }
+            if sec.update_can_install {
+                let lbl = if sec.update_downloading {
+                    "Installing…"
+                } else {
+                    "Install update"
+                };
+                if ui
+                    .add_enabled(
+                        !sec.update_downloading,
+                        egui::Button::new(semibold(lbl, 12.5, p.text_on_accent))
+                            .fill(p.accent)
+                            .corner_radius(CornerRadius::same(8)),
+                    )
+                    .clicked()
+                {
+                    actions.install_update = true;
+                }
+            }
             if let Some(url) = sec.update_download_url {
-                if primary_button(ui, "Download update", p).clicked() {
+                if secondary_button(ui, "Open release", p).clicked() {
                     platform::open_path_or_url(url);
                 }
             }

@@ -600,9 +600,11 @@ pub struct UpdateCheckResult {
     pub latest_version: String,
     pub has_update: bool,
     pub download_url: String,
+    pub exe_download_url: Option<String>,
+    pub exe_sha256: Option<String>,
 }
 
-fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
+pub fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
     let mut parts = clean
         .split(['.', '-', '+'])
@@ -614,27 +616,44 @@ fn parse_semver_tuple(raw: &str) -> (u32, u32, u32) {
     )
 }
 
+pub fn parse_github_sha256_digest(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex_part = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed)
+        .trim()
+        .to_ascii_lowercase();
+    if hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex_part)
+    } else {
+        None
+    }
+}
+
+pub fn verify_sha256_hex(actual_hex: &str, expected_hex: &str) -> bool {
+    let Some(exp) = parse_github_sha256_digest(expected_hex) else {
+        return false;
+    };
+    let act = actual_hex.trim().to_ascii_lowercase();
+    act.len() == 64 && crate::crypto::constant_time_eq_str(&act, &exp)
+}
+
 /// Checks GitHub Releases API for a newer RustLink version using Windows' built-in
 /// `curl.exe` with `CREATE_NO_WINDOW` (zero console flash, zero extra crate bloat).
 pub fn check_latest_github_release() -> Result<UpdateCheckResult, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let mut cmd = std::process::Command::new("curl.exe");
-    cmd.args([
-        "-sL",
-        "--max-time",
-        "10",
-        "-H",
-        "Accept: application/vnd.github+json",
-        "-H",
-        "User-Agent: RustLink-Desktop",
-        "https://api.github.com/repos/patelmohitwork/RustLink/releases/latest",
-    ]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let out = cmd
+    let out = hidden_command("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "10",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: RustLink-Desktop",
+            "https://api.github.com/repos/patelmohitwork/RustLink/releases/latest",
+        ])
         .output()
         .map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
     if !out.status.success() {
@@ -652,28 +671,197 @@ pub fn check_latest_github_release() -> Result<UpdateCheckResult, String> {
         .and_then(|x| x.as_str())
         .unwrap_or("https://github.com/patelmohitwork/RustLink/releases/latest")
         .to_string();
-    let download_url = v
-        .get("assets")
-        .and_then(|x| x.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|a| {
-                    a.get("name")
-                        .and_then(|n| n.as_str())
-                        .is_some_and(|n| n.ends_with("-windows-x64.zip"))
-                })
-                .and_then(|a| a.get("browser_download_url"))
+    let mut zip_url: Option<String> = None;
+    let mut exe_download_url: Option<String> = None;
+    let mut exe_sha256: Option<String> = None;
+    if let Some(arr) = v.get("assets").and_then(|x| x.as_array()) {
+        for a in arr {
+            let Some(name) = a.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let url = a
+                .get("browser_download_url")
                 .and_then(|u| u.as_str())
-        })
-        .unwrap_or(&release_url)
-        .to_string();
+                .map(|s| s.to_string());
+            if name.ends_with("-windows-x64.zip") && zip_url.is_none() {
+                zip_url = url;
+            } else if name.eq_ignore_ascii_case("rustlink.exe") {
+                exe_download_url = url;
+                exe_sha256 = a
+                    .get("digest")
+                    .and_then(|d| d.as_str())
+                    .and_then(parse_github_sha256_digest);
+            }
+        }
+    }
+    let download_url = zip_url.unwrap_or(release_url);
     let has_update = parse_semver_tuple(&latest_clean) > parse_semver_tuple(&current);
     Ok(UpdateCheckResult {
         current_version: current,
         latest_version: latest_clean,
         has_update,
         download_url,
+        exe_download_url,
+        exe_sha256,
     })
+}
+
+/// Downloads `rustlink.exe` over HTTPS and verifies its SHA-256 digest before returning
+/// the staged path. Refuses to install if the digest is missing or does not match.
+pub fn download_and_verify_windows_update(
+    url: &str,
+    expected_sha256: &str,
+    version: &str,
+) -> Result<std::path::PathBuf, String> {
+    if !url.starts_with("https://github.com/patelmohitwork/RustLink/releases/download/") {
+        return Err("Refusing update download from unexpected URL.".into());
+    }
+    let expected = parse_github_sha256_digest(expected_sha256)
+        .ok_or_else(|| "Release asset is missing a valid SHA-256 digest.".to_string())?;
+    let safe_ver: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+        .collect();
+    let dir = std::env::temp_dir().join("rustlink_update");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed creating update temp folder: {e}"))?;
+    let part = dir.join(format!("rustlink-v{safe_ver}.exe.part"));
+    let final_exe = dir.join(format!("rustlink-v{safe_ver}.exe"));
+    let _ = std::fs::remove_file(&part);
+    let _ = std::fs::remove_file(&final_exe);
+
+    let out = hidden_command("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "90",
+            "-o",
+            &part.to_string_lossy(),
+            url,
+        ])
+        .output()
+        .map_err(|e| format!("Failed running curl.exe: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("Update download failed ({})", out.status));
+    }
+    let actual = sha256_file_hex(&part).ok_or_else(|| {
+        let _ = std::fs::remove_file(&part);
+        "Failed computing SHA-256 of downloaded update.".to_string()
+    })?;
+    if !verify_sha256_hex(&actual, &expected) {
+        let _ = std::fs::remove_file(&part);
+        return Err("SHA-256 mismatch — aborted update for safety.".into());
+    }
+    std::fs::rename(&part, &final_exe).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("Failed staging verified update: {e}")
+    })?;
+    Ok(final_exe)
+}
+
+/// Spawns a detached hidden PowerShell updater that waits for this process to exit,
+/// backs up the current binary to `.bak`, swaps in the verified exe, and relaunches.
+pub fn launch_windows_update_installer(staged_exe: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("Cannot resolve current exe: {e}"))?;
+        let pid = std::process::id();
+        let dir = staged_exe
+            .parent()
+            .ok_or_else(|| "Invalid staging path".to_string())?;
+        let script_path = dir.join("apply_update.ps1");
+        let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+        let work_dir = current_exe.parent().unwrap_or(dir);
+        let bak_path = current_exe.with_extension("exe.bak");
+        let ps = format!(
+            "$ErrorActionPreference = 'Stop'\r\n\
+             $target = '{target}'\r\n\
+             $staged = '{staged}'\r\n\
+             $bak = '{bak}'\r\n\
+             $wd = '{wd}'\r\n\
+             $deadline = (Get-Date).AddSeconds(25)\r\n\
+             while ((Get-Process -Id {pid} -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {{ Start-Sleep -Milliseconds 150 }}\r\n\
+             $swapped = $false\r\n\
+             for ($i = 0; $i -lt 15; $i++) {{\r\n\
+               try {{\r\n\
+                 if (Test-Path $bak) {{ Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue }}\r\n\
+                 if (Test-Path $target) {{ Move-Item -Path $target -Destination $bak -Force }}\r\n\
+                 Move-Item -Path $staged -Destination $target -Force\r\n\
+                 $swapped = $true\r\n\
+                 break\r\n\
+               }} catch {{\r\n\
+                 if ((-not (Test-Path $target)) -and (Test-Path $bak)) {{ Move-Item -Path $bak -Destination $target -Force -ErrorAction SilentlyContinue }}\r\n\
+                 Start-Sleep -Milliseconds 250\r\n\
+               }}\r\n\
+             }}\r\n\
+             if ($swapped) {{\r\n\
+               Start-Process -FilePath $target -WorkingDirectory $wd\r\n\
+               Start-Sleep -Seconds 2\r\n\
+               Remove-Item -Path $bak -Force -ErrorAction SilentlyContinue\r\n\
+               Remove-Item -Path '{dir}' -Recurse -Force -ErrorAction SilentlyContinue\r\n\
+             }}\r\n",
+            target = esc(&current_exe),
+            staged = esc(staged_exe),
+            bak = esc(&bak_path),
+            wd = esc(work_dir),
+            pid = pid,
+            dir = esc(dir),
+        );
+        std::fs::write(&script_path, ps)
+            .map_err(|e| format!("Failed writing updater script: {e}"))?;
+        let mut cmd = std::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_path.to_string_lossy(),
+        ]);
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        cmd.spawn()
+            .map_err(|e| format!("Failed launching updater script: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = staged_exe;
+        Err("In-app self-update is currently supported on Windows only.".into())
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::{parse_github_sha256_digest, parse_semver_tuple, verify_sha256_hex};
+
+    #[test]
+    fn semver_parsing_handles_prefixes_and_prerelease() {
+        assert_eq!(parse_semver_tuple("v0.2.0"), (0, 2, 0));
+        assert_eq!(parse_semver_tuple("V1.10.3-rc1"), (1, 10, 3));
+        assert!(parse_semver_tuple("v0.2.0") > parse_semver_tuple("0.1.3"));
+        assert!(!(parse_semver_tuple("0.1.3") > parse_semver_tuple("v0.1.3")));
+    }
+
+    #[test]
+    fn github_sha256_digest_parsing_and_verification() {
+        let good = "bf932fd8939edd3ac0c16a55ccf76d93d1703877d26742d867445ba67c708ca3";
+        let prefixed = format!("sha256:{good}");
+        assert_eq!(parse_github_sha256_digest(&prefixed).as_deref(), Some(good));
+        assert!(verify_sha256_hex(&good.to_ascii_uppercase(), &prefixed));
+        assert!(!verify_sha256_hex(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            &prefixed
+        ));
+        assert!(parse_github_sha256_digest("sha256:not-hex").is_none());
+        assert!(parse_github_sha256_digest("").is_none());
+    }
 }
 
 pub fn build_app_icon_rgba() -> (Vec<u8>, u32, u32) {

@@ -787,6 +787,34 @@
                             app:thumbTint="@color/switch_thumb"
                             app:trackTint="@color/switch_track" />
                     </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/clipHistorySection"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="@color/rl_border" />
+
+                        <TextView
+                            style="@style/RlCardSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="Recent pool (tap to copy)" />
+
+                        <LinearLayout
+                            android:id="@+id/clipHistoryContainer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="vertical" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <TextView
@@ -1504,7 +1532,7 @@
                             android:background="@drawable/bg_btn_primary"
                             android:fontFamily="@font/instrument_sans_semibold"
                             android:gravity="center"
-                            android:text="Download update"
+                            android:text="Install update"
                             android:textColor="@color/rl_on_primary"
                             android:textSize="12.5sp"
                             android:visibility="gone" />

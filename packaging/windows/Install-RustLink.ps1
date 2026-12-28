@@ -53,7 +53,7 @@ $desktopLnk.Save()
 $regPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\RustLink"
 New-Item -Path $regPath -Force | Out-Null
 Set-ItemProperty -Path $regPath -Name "DisplayName" -Value "RustLink"
-Set-ItemProperty -Path $regPath -Name "DisplayVersion" -Value "0.1.3"
+Set-ItemProperty -Path $regPath -Name "DisplayVersion" -Value "0.2.0"
 Set-ItemProperty -Path $regPath -Name "Publisher" -Value "RustLink"
 Set-ItemProperty -Path $regPath -Name "InstallLocation" -Value $installDir
 Set-ItemProperty -Path $regPath -Name "DisplayIcon" -Value $targetExe

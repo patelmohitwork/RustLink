@@ -1,4 +1,4 @@
-RustLink v0.1.3 for Windows (x64)
+RustLink v0.2.0 for Windows (x64)
 ===================================
 
 OPTION 1 — Portable (zero setup)
@@ -18,8 +18,9 @@ FIRST-LAUNCH NOTES
     click "More info" -> "Run anyway".
   - Windows Firewall: click "Allow" on Private networks so your phone can connect on port 37842
     over LAN, Wi-Fi, Tailscale, or VPN.
-  - Android companion: install RustLink-v0.1.3-android-universal.apk (Android 8.0 - 16,
+  - Android companion: install RustLink-v0.2.0-android-universal.apk (Android 8.0 - 16,
     arm64-v8a / armeabi-v7a / x86 / x86_64). Allow "Install unknown apps" when prompted.
     If Play Protect warns about an unknown developer, tap "More details" -> "Install anyway".
+  - In-app updates: Settings -> Updates & About downloads and SHA-256 verifies new GitHub releases.
 
 Source & Docs: https://rustlink.mohitpatel.work

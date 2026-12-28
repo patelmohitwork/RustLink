@@ -104,9 +104,15 @@ pub struct RustLinkApp {
     bt_status_detail: String,
     update_rx: mpsc::UnboundedReceiver<Result<platform::UpdateCheckResult, String>>,
     update_tx: mpsc::UnboundedSender<Result<platform::UpdateCheckResult, String>>,
+    update_install_rx: mpsc::UnboundedReceiver<Result<PathBuf, String>>,
+    update_install_tx: mpsc::UnboundedSender<Result<PathBuf, String>>,
     update_checking: bool,
+    update_downloading: bool,
     update_status: String,
     update_download_url: Option<String>,
+    update_exe_url: Option<String>,
+    update_exe_sha256: Option<String>,
+    update_latest_version: Option<String>,
     _rt: tokio::runtime::Runtime,
     capture: Option<CaptureState>,
 }
@@ -274,9 +280,10 @@ impl RustLinkApp {
         );
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let bind_port = if is_capture { 0 } else { settings.server_port };
         let server_handle = spawn_companion_server(
             &rt,
-            settings.server_port,
+            bind_port,
             pairing.pin_code.clone(),
             pairing.session_token.clone(),
             PathBuf::from(&settings.file_transfer_folder),
@@ -296,6 +303,7 @@ impl RustLinkApp {
 
         let (adb_tx, adb_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
+        let (update_install_tx, update_install_rx) = mpsc::unbounded_channel();
         let adb_input_tx = adb::spawn_input_worker();
         let adb_screen_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let init_palette = Palette::for_mode(settings.effective_is_dark(system_is_dark), None);
@@ -381,9 +389,15 @@ impl RustLinkApp {
             bt_status_detail: String::new(),
             update_rx,
             update_tx,
+            update_install_rx,
+            update_install_tx,
             update_checking: false,
+            update_downloading: false,
             update_status: String::new(),
             update_download_url: None,
+            update_exe_url: None,
+            update_exe_sha256: None,
+            update_latest_version: None,
             _rt: rt,
             capture,
         };
@@ -607,7 +621,7 @@ impl RustLinkApp {
     }
 
     fn trigger_update_check(&mut self) {
-        if self.update_checking {
+        if self.update_checking || self.update_downloading {
             return;
         }
         self.update_checking = true;
@@ -615,6 +629,28 @@ impl RustLinkApp {
         let tx = self.update_tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(platform::check_latest_github_release());
+        });
+    }
+
+    fn trigger_update_install(&mut self) {
+        if self.update_downloading {
+            return;
+        }
+        let (Some(url), Some(sha), Some(ver)) = (
+            self.update_exe_url.clone(),
+            self.update_exe_sha256.clone(),
+            self.update_latest_version.clone(),
+        ) else {
+            if let Some(ref fallback) = self.update_download_url {
+                platform::open_path_or_url(fallback);
+            }
+            return;
+        };
+        self.update_downloading = true;
+        self.update_status = format!("Downloading & verifying v{ver}…");
+        let tx = self.update_install_tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(platform::download_and_verify_windows_update(&url, &sha, &ver));
         });
     }
 
@@ -800,23 +836,9 @@ impl RustLinkApp {
         self.data.clipboard_last_synced = text.clone();
         self.data.clipboard_last_ts_ms = eff_ts;
         self.data.clipboard_last_source = source.to_string();
-        if let Some(first) = self.data.clipboard_history.first_mut()
-            && first.text == text
-            && first.source == source
-        {
-            first.timestamp = dt;
-            return;
+        if insert_clipboard_pool_entry(&mut self.data.clipboard_history, text.clone(), source, dt) {
+            let _ = self.db.save_clipboard(&text, direction, eff_ts);
         }
-        self.data.clipboard_history.insert(
-            0,
-            crate::state::ClipboardPoolItem {
-                text: text.clone(),
-                source: source.to_string(),
-                timestamp: dt,
-            },
-        );
-        self.data.clipboard_history.truncate(20);
-        let _ = self.db.save_clipboard(&text, direction, eff_ts);
     }
 
     fn push_pc_clipboard_to_pool(&mut self, force_send: bool, show_toast: bool) -> bool {
@@ -1057,7 +1079,7 @@ impl RustLinkApp {
             match ev {
                 ServerEvent::ServerReady { port } => {
                     let orig_port = self.settings.server_port;
-                    if port != orig_port {
+                    if self.capture.is_none() && port != orig_port {
                         self.settings.server_port = port;
                         self.pairing.refresh(
                             &self.host_endpoints,
@@ -1552,9 +1574,13 @@ impl RustLinkApp {
                         } else {
                             Local::now().timestamp_millis()
                         };
-                        let already_same = text == self.last_clipboard
-                            && eff_ts <= self.data.clipboard_last_ts_ms;
-                        if !already_same {
+                        if should_accept_incoming_clipboard(
+                            &text,
+                            eff_ts,
+                            &self.last_clipboard,
+                            self.data.clipboard_last_ts_ms,
+                            &self.data.clipboard_last_source,
+                        ) {
                             let prev_pool = self.data.clipboard_last_synced.clone();
                             let mut set_ok = platform::set_clipboard_text(&text);
                             if !set_ok {
@@ -1784,25 +1810,60 @@ impl RustLinkApp {
             match res {
                 Ok(info) => {
                     if info.has_update {
-                        self.update_status = format!(
-                            "Update available: v{} (you have v{})",
-                            info.latest_version, info.current_version
-                        );
+                        let can_ota = info.exe_download_url.is_some() && info.exe_sha256.is_some();
+                        self.update_status = if can_ota {
+                            format!(
+                                "Update available: v{} (you have v{}) — SHA-256 verified in-app install ready",
+                                info.latest_version, info.current_version
+                            )
+                        } else {
+                            format!(
+                                "Update available: v{} (you have v{})",
+                                info.latest_version, info.current_version
+                            )
+                        };
                         self.update_download_url = Some(info.download_url);
+                        self.update_exe_url = info.exe_download_url;
+                        self.update_exe_sha256 = info.exe_sha256;
+                        self.update_latest_version = Some(info.latest_version.clone());
                         self.notify_desktop(
                             "RustLink update available",
-                            &format!("Version v{} is ready to download from Settings → Updates & About.", info.latest_version),
+                            &format!("Version v{} is ready to install from Settings → Updates & About.", info.latest_version),
                             "Updates",
                             None,
                         );
                     } else {
                         self.update_status = format!("Up to date (v{})", info.current_version);
                         self.update_download_url = None;
+                        self.update_exe_url = None;
+                        self.update_exe_sha256 = None;
+                        self.update_latest_version = None;
                     }
                 }
                 Err(e) => {
                     self.update_status = format!("Update check failed: {e}");
                     self.update_download_url = None;
+                    self.update_exe_url = None;
+                    self.update_exe_sha256 = None;
+                    self.update_latest_version = None;
+                }
+            }
+        }
+
+        while let Ok(res) = self.update_install_rx.try_recv() {
+            self.update_downloading = false;
+            match res {
+                Ok(staged) => match platform::launch_windows_update_installer(&staged) {
+                    Ok(()) => {
+                        self.update_status = "Restarting into updated RustLink…".into();
+                        self.allow_quit = true;
+                    }
+                    Err(e) => {
+                        self.update_status = format!("Failed starting updater: {e}");
+                    }
+                },
+                Err(e) => {
+                    self.update_status = format!("Update install failed: {e}");
                 }
             }
         }
@@ -1989,6 +2050,10 @@ impl eframe::App for RustLinkApp {
             self.release_background_caches();
         }
         self.drain_events();
+        if self.allow_quit {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.poll_clipboard(ui.ctx());
         self.update_window_title(ui.ctx());
         self.handle_shortcuts(ui.ctx());
@@ -2465,6 +2530,8 @@ impl eframe::App for RustLinkApp {
                         bt_status_detail: &self.bt_status_detail,
                         update_status: &self.update_status,
                         update_checking: self.update_checking,
+                        update_downloading: self.update_downloading,
+                        update_can_install: self.update_exe_url.is_some() && self.update_exe_sha256.is_some(),
                         update_download_url: self.update_download_url.as_deref(),
                     };
                     let act = settings_view::render_settings(
@@ -2486,6 +2553,9 @@ impl eframe::App for RustLinkApp {
                     }
                     if act.check_updates {
                         self.trigger_update_check();
+                    }
+                    if act.install_update {
+                        self.trigger_update_install();
                     }
                     if act.update_download_dir {
                         self.server_handle.update_download_dir(PathBuf::from(&self.settings.file_transfer_folder));
@@ -2734,5 +2804,97 @@ fn ts_from_millis(ms: i64) -> DateTime<Local> {
             .unwrap_or_else(Local::now)
     } else {
         Local::now()
+    }
+}
+
+/// Inserts an entry into the bounded 20-item clipboard pool, deduplicating consecutive
+/// identical entries from the same source. Returns `true` when the item should be persisted.
+pub(crate) fn insert_clipboard_pool_entry(
+    history: &mut Vec<crate::state::ClipboardPoolItem>,
+    text: String,
+    source: &str,
+    timestamp: DateTime<Local>,
+) -> bool {
+    if let Some(first) = history.first_mut()
+        && first.text == text
+        && first.source == source
+    {
+        first.timestamp = timestamp;
+        return false;
+    }
+    history.insert(
+        0,
+        crate::state::ClipboardPoolItem {
+            text,
+            source: source.to_string(),
+            timestamp,
+        },
+    );
+    history.truncate(20);
+    true
+}
+
+/// Decides whether an incoming phone clipboard update should overwrite the local pool.
+/// Suppresses echoes of the exact same text at an older/equal timestamp and ignores stale
+/// phone packets that predate a newer PC copy (allowing 5 s clock-skew tolerance).
+pub(crate) fn should_accept_incoming_clipboard(
+    incoming_text: &str,
+    incoming_ts_ms: i64,
+    last_local_clipboard: &str,
+    pool_ts_ms: i64,
+    pool_source: &str,
+) -> bool {
+    if incoming_text.trim().is_empty() {
+        return false;
+    }
+    if incoming_text == last_local_clipboard && incoming_ts_ms <= pool_ts_ms {
+        return false;
+    }
+    if pool_ts_ms > 0 && pool_source == "pc" && incoming_ts_ms + 5_000 < pool_ts_ms {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod clipboard_pool_tests {
+    use super::{insert_clipboard_pool_entry, should_accept_incoming_clipboard, ts_from_millis};
+    use crate::state::ClipboardPoolItem;
+
+    #[test]
+    fn dedupes_consecutive_same_source_and_caps_at_20() {
+        let mut hist: Vec<ClipboardPoolItem> = Vec::new();
+        assert!(insert_clipboard_pool_entry(&mut hist, "alpha".into(), "pc", ts_from_millis(1000)));
+        // Exact duplicate from same source updates timestamp without inserting a duplicate row
+        assert!(!insert_clipboard_pool_entry(&mut hist, "alpha".into(), "pc", ts_from_millis(2000)));
+        assert_eq!(hist.len(), 1);
+        // Same text arriving from opposite source records source transition cleanly
+        assert!(insert_clipboard_pool_entry(&mut hist, "alpha".into(), "phone", ts_from_millis(3000)));
+        assert_eq!(hist.len(), 2);
+
+        for i in 0..25 {
+            assert!(insert_clipboard_pool_entry(
+                &mut hist,
+                format!("item-{i}"),
+                "phone",
+                ts_from_millis(4000 + i),
+            ));
+        }
+        assert_eq!(hist.len(), 20);
+        assert_eq!(hist[0].text, "item-24");
+    }
+
+    #[test]
+    fn suppresses_echo_and_stale_phone_overwrite() {
+        // Exact echo with equal or older timestamp is ignored
+        assert!(!should_accept_incoming_clipboard("hello", 10_000, "hello", 10_000, "phone"));
+        assert!(!should_accept_incoming_clipboard("hello", 9_000, "hello", 10_000, "pc"));
+        // Stale phone clip well behind a newer PC clip is ignored
+        assert!(!should_accept_incoming_clipboard("old", 10_000, "new-pc", 20_000, "pc"));
+        // Fresh phone clip within clock-skew tolerance or newer is accepted
+        assert!(should_accept_incoming_clipboard("fresh", 18_000, "new-pc", 20_000, "pc"));
+        assert!(should_accept_incoming_clipboard("fresh", 25_000, "new-pc", 20_000, "pc"));
+        // Whitespace-only input is never accepted
+        assert!(!should_accept_incoming_clipboard("   ", 30_000, "a", 10_000, "phone"));
     }
 }

@@ -59,7 +59,8 @@ data class AppUpdateInfo(
     val latestVersion: String,
     val hasUpdate: Boolean,
     val releaseUrl: String,
-    val apkDownloadUrl: String
+    val apkDownloadUrl: String,
+    val apkSha256: String?
 )
 
 object RustLinkClient {
@@ -346,12 +347,20 @@ object RustLinkClient {
                         "https://github.com/patelmohitwork/RustLink/releases/latest"
                     )
                     var apkUrl = releaseUrl
+                    var apkSha256: String? = null
                     val assets = obj.optJSONArray("assets")
                     if (assets != null) {
                         for (i in 0 until assets.length()) {
                             val a = assets.optJSONObject(i) ?: continue
                             if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
                                 apkUrl = a.optString("browser_download_url", releaseUrl)
+                                val rawDigest = a.optString("digest").trim()
+                                    .removePrefix("sha256:")
+                                    .removePrefix("SHA256:")
+                                    .lowercase()
+                                if (rawDigest.length == 64 && rawDigest.all { it in '0'..'9' || it in 'a'..'f' }) {
+                                    apkSha256 = rawDigest
+                                }
                                 break
                             }
                         }
@@ -359,7 +368,82 @@ object RustLinkClient {
                     val (c0, c1, c2) = parseSemver(currentVersion)
                     val (l0, l1, l2) = parseSemver(latest)
                     val newer = l0 > c0 || (l0 == c0 && l1 > c1) || (l0 == c0 && l1 == c1 && l2 > c2)
-                    AppUpdateInfo(currentVersion, latest, newer, releaseUrl, apkUrl)
+                    AppUpdateInfo(currentVersion, latest, newer, releaseUrl, apkUrl, apkSha256)
+                }
+            }
+        } finally {
+            shutdownTempClient(client)
+        }
+    }
+
+    suspend fun downloadAndVerifyUpdateApk(
+        context: Context,
+        url: String,
+        expectedSha256: String,
+        version: String,
+        onProgress: (Int) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        try {
+            runCatching {
+                if (!url.startsWith("https://github.com/patelmohitwork/RustLink/releases/download/")) {
+                    error("Refusing APK download from unexpected URL")
+                }
+                val expected = expectedSha256.trim().removePrefix("sha256:").lowercase()
+                if (expected.length != 64 || !expected.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    error("Release APK is missing a valid SHA-256 digest")
+                }
+                val safeVer = version.filter { it.isLetterOrDigit() || it == '.' || it == '-' }.ifEmpty { "latest" }
+                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+                val part = File(dir, "rustlink-$safeVer.apk.part")
+                val dest = File(dir, "rustlink-$safeVer.apk")
+
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "RustLink-Android")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
+                    val body = resp.body ?: error("Empty APK response")
+                    val total = body.contentLength()
+                    val md = MessageDigest.getInstance("SHA-256")
+                    var readTotal = 0L
+                    var lastPct = -1
+                    body.byteStream().use { input ->
+                        FileOutputStream(part).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                md.update(buf, 0, n)
+                                out.write(buf, 0, n)
+                                readTotal += n
+                                if (total > 0L) {
+                                    val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct && (pct == 100 || pct - lastPct >= 2)) {
+                                        lastPct = pct
+                                        onProgress(pct)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val actual = md.digest().joinToString("") { "%02x".format(it) }
+                    if (!MessageDigest.isEqual(actual.toByteArray(), expected.toByteArray())) {
+                        part.delete()
+                        error("SHA-256 mismatch — aborted APK install")
+                    }
+                    if (!part.renameTo(dest)) {
+                        part.copyTo(dest, overwrite = true)
+                        part.delete()
+                    }
+                    dest
                 }
             }
         } finally {

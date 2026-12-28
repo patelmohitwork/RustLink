@@ -361,7 +361,13 @@ object EndpointProber {
                     runCatching { socket.close() }
                 }, 6, TimeUnit.SECONDS)
                 try {
-                    adapter.cancelDiscovery()
+                    // Android 12+ requires BLUETOOTH_SCAN for cancelDiscovery(); skip it unless granted
+                    // since connecting to an already-bonded device only needs BLUETOOTH_CONNECT.
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        runCatching { adapter.cancelDiscovery() }
+                    }
                     socket.connect()
                     val line = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8)).readLine()
                     timeoutTask.cancel(false)
