@@ -2,30 +2,30 @@
   const REPO = "patelmohitwork/RustLink";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const FALLBACK_RELEASE = {
-    tag_name: "v0.1.0",
-    published_at: "2026-12-27T18:50:00Z",
-    html_url: `https://github.com/${REPO}/releases/tag/v0.1.0`,
+    tag_name: "v0.3.1",
+    published_at: "2026-12-29T17:35:00Z",
+    html_url: `https://github.com/${REPO}/releases/tag/v0.3.1`,
     assets: [
       {
-        name: "RustLink-v0.1.0-windows-x64.zip",
-        size: 5379195,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/RustLink-v0.1.0-windows-x64.zip`,
+        name: "RustLink-v0.3.1-windows-x64.zip",
+        size: 5900000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/RustLink-v0.3.1-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Installer + Portable",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
         sha256: ""
       },
       {
         name: "rustlink.exe",
-        size: 10842275,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/rustlink.exe`,
+        size: 13850000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
-        desc: "Single executable with embedded fonts, icons, SQLite, and static C runtime (no VC++ Redistributable required).",
+        desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
         sha256: ""
       },
       {
-        name: "RustLink-v0.1.0-android-universal.apk",
-        size: 24001904,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/RustLink-v0.1.0-android-universal.apk`,
+        name: "RustLink-v0.3.1-android-universal.apk",
+        size: 24040000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/RustLink-v0.3.1-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
         sha256: ""
@@ -33,7 +33,7 @@
       {
         name: "SHA256SUMS.txt",
         size: 320,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.1.0/SHA256SUMS.txt`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/SHA256SUMS.txt`,
         label: "Checksums",
         desc: "SHA-256 verification digests for every asset published in this release.",
         sha256: ""
@@ -56,8 +56,10 @@
     { area: "windows", title: "Messages with auto mark-as-read", desc: "Opening a thread marks it read persistently on PC until a newer message arrives and dismisses the matching notification on Android.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Calls history, dialer & Ring PC alert", desc: "Filterable call log, contact-matched dialer keypad, native Android call handoff, and a pulsing Ringing this PC overlay with looping winmm.dll alert audio.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Photos lazy preview grid & real date sort", desc: "Aspect-preserved 280 px previews, lazy full-res lightbox, DATE_TAKEN + filename date fallback sorting, drag-and-drop import/send, rotate, zoom, and delete confirmation.", tags: ["Windows", "Android"] },
-    { area: "windows", title: "Apps list & floating Control screen", desc: "Synced Android app icons with sorting, ADB launch, and a separate floating control window with H.264 streaming or fast compressed PNG fallback on ColorOS 16+.", tags: ["Windows", "ADB"] },
-    { area: "windows", title: "Bidirectional file transfer & Share shortcut", desc: "Collision-safe staging, SHA-256 verification (X-File-SHA256), drag-and-drop, Downloads/RustLink saving on Android, and per-user Share with RustLink menu targets.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Apps & wireless MediaProjection screen cast", desc: "Synced app icons, app launch, and a floating Control screen window streaming ~30 fps over pinned /ws/screen (no USB/ADB or PNG fallback), with optional AccessibilityService touch, explicit Stopped/Requesting/Live/Paused/Error states, and cancel-safe request IDs.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Resumable chunked transfers & Share shortcut", desc: "4 MB chunked resumable uploads with per-chunk SHA-256 and 409 gap resync, 64 KB streaming Range downloads, live speed/ETA progress, Android Pause/Resume/Cancel, collision-safe staging, and Share with RustLink targets.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Instant media sync & interactive seek scrubber", desc: "Real-time Android MediaSession callbacks push song title, artist, and duration immediately; click or drag the PC scrubber or tap −10s/+10s to seek right on your phone.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Full-color emoji, Indic scripts & accessible UI", desc: "Native epaint color_fonts (seguiemj.ttf + seguisym.ttf) and Nirmala.ttc Indic fallback render original emojis and regional SMS text; larger WCAG AA-contrast typography, labeled actions, and accesskit names across 980px+ layouts.", tags: ["Windows", "Accessibility"] },
     { area: "windows", title: "Contacts directory & quick actions", desc: "Full A–Z contact sync, favorites filter, Favorites first / A–Z / Z–A sorting, and one-click call or message buttons.", tags: ["Windows", "Android"] },
     { area: "clipboard", title: "Timestamped shared clipboard pool", desc: "Single encrypted pool with PC-first seeding on initial connect, non-clobbering reconnects, echo guards, and a 20-item PC pool modal with Copy / Send / Auto sync.", tags: ["Clipboard", "Windows", "Android"] },
     { area: "clipboard", title: "Instant PC → phone sync while hidden in tray", desc: "Native Win32 WM_CLIPBOARDUPDATE listener pushes Windows copies immediately even when the desktop window is closed to the tray.", tags: ["Clipboard", "Windows"] },
@@ -77,8 +79,7 @@
 
   const ROADMAP = [
     { group: "high", title: "Android release keystore signing", desc: "Document custom production keystore setup (without committing secrets) so future APK updates never trigger key-change reinstalls or Play Protect warnings.", tags: ["High Priority", "Android"] },
-    { group: "high", title: "Large-file transfer benchmarks & resume", desc: "Verify 100 MB–2 GB transfers, add live speed/ETA progress bar, pause/cancel/resume, and reconnect recovery.", tags: ["High Priority", "Desktop", "Android"] },
-    { group: "high", title: "30–60 fps streaming on ColorOS 16+", desc: "Evaluate user-authorized MediaProjection or scrcpy-style server streaming where OEM SELinux blocks adb shell screenrecord.", tags: ["High Priority", "Android"] },
+    { group: "high", title: "Large-file (100 MB–2 GB) field benchmarks", desc: "Stress-test multi-hundred-MB and 2 GB resumable transfers end-to-end across real Wi-Fi and Tailscale links.", tags: ["High Priority", "Desktop", "Android"] },
     { group: "desktop", title: "Native WinRT toast notifications", desc: "Replace PowerShell-invoked Windows toast alerts with direct WinRT / windows-rs calls for zero spawn latency.", tags: ["Desktop"] },
     { group: "desktop", title: "MSI installer, Scoop & winget", desc: "Package RustLink for winget/Scoop and provide an optional signed Windows installer beyond the per-user script.", tags: ["Desktop", "Distribution"] },
     { group: "desktop", title: "Multi-device switching polish", desc: "Improve managing multiple paired phones concurrently with per-device preferences and connection history.", tags: ["Desktop"] },
@@ -334,7 +335,7 @@
     });
   }
 
-  // Render immediately with verified v0.1.0 fallback, then hydrate live from GitHub Releases API
+  // Render immediately with verified v0.3.1 fallback, then hydrate live from GitHub Releases API
   renderRelease(FALLBACK_RELEASE, {}, false);
 
   (async () => {

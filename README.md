@@ -12,7 +12,7 @@
     <a href="https://github.com/patelmohitwork/RustLink"><img alt="Rust" src="https://img.shields.io/badge/Rust-Edition_2024-F97316?style=flat-square&logo=rust&logoColor=white" /></a>
     <a href="https://github.com/patelmohitwork/RustLink"><img alt="Kotlin Android" src="https://img.shields.io/badge/Android-Kotlin_%7C_API_26--36-3DDC84?style=flat-square&logo=android&logoColor=white" /></a>
     <img alt="PC RAM" src="https://img.shields.io/badge/RAM-54_MB_active_%7C_30_MB_tray-22C55E?style=flat-square" />
-    <img alt="Binary Size" src="https://img.shields.io/badge/EXE-10.1_MB-3B82F6?style=flat-square" />
+    <img alt="Binary Size" src="https://img.shields.io/badge/EXE-13.2_MB_static-3B82F6?style=flat-square" />
     <img alt="Encryption" src="https://img.shields.io/badge/TLS_1.3-AES--256--GCM_%2B_DPAPI-0EA5E9?style=flat-square" />
     <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" /></a>
   </p>
@@ -41,7 +41,7 @@ Most desktop-to-phone suites rely on cloud accounts, heavy web/GPU runtimes, or 
 | **Storage at Rest** | AES-256-GCM + Windows DPAPI / Android Keystore | Varies |
 | **Foreground Memory (Task Manager)** | **~54 MB** (`Private WS`) | Often 150–400+ MB |
 | **Background Tray Memory** | **~30 MB** (`Private WS`, drops lower when idle) | Often 100–250+ MB |
-| **Release Executable** | **~10.1 MB** single `.exe` | Usually 100+ MB |
+| **Release Executable** | **~13.2 MB** standalone static `.exe` | Usually 100+ MB |
 | **Telemetry / Tracking** | **Zero** | Common |
 
 ---
@@ -97,7 +97,7 @@ flowchart LR
         SRV["Axum HTTPS / WSS<br/>(TLS 1.3 · Port 37842)"]
         DB["Encrypted SQLite WAL<br/>(AES-256-GCM + DPAPI)"]
         BT["Bluetooth RFCOMM<br/>IP Discovery"]
-        ADB["ADB Screen Control<br/>(H.264 / PNG Fallback)"]
+        ADB["Wireless MediaProjection Cast<br/>& Optional ADB Input"]
         UI <--> SRV
         UI <--> DB
         UI <--> ADB
@@ -129,14 +129,15 @@ flowchart LR
 ## Features
 
 ### Windows Desktop App (`src/`)
-- **Device Rail & System Tray:** Live battery, Wi-Fi, and Bluetooth status, quick toggles (**Do Not Disturb**, **Ring/Vibrate/Silent**, **Audio player**), `Send file` / `Pair device`, conditional **Refresh connection** button (visible only when disconnected), inline media player, and mirrored Notifications feed with quick reply, pin, dismiss, and per-app mute.
-- **Messages (`Ctrl+1`):** Split-pane SMS threads, auto mark-as-read on open (persists across reconnects & dismisses matching Android alerts), attachments, emoji tray, contact info drawer, search, and pin/mute/delete.
+- **Device Rail & System Tray:** Live battery, Wi-Fi, and Bluetooth status, explicit offline warning banner with **Refresh connection**, quick toggles (**Do Not Disturb**, **Ring/Vibrate/Silent**, **Audio player**), `Send file` / `Pair device`, instant media-session sync with interactive seek scrubber (`−10s` / `+10s`), and mirrored Notifications feed with quick reply, pin, dismiss, and per-app mute.
+- **Messages (`Ctrl+1`):** Split-pane SMS threads, auto mark-as-read on open (persists across reconnects & dismisses matching Android alerts), attachments, labeled **Call** / **Info** / **+ New** actions, full-color emoji picker & rendering, Indic script support (`Nirmala.ttc`), contact info drawer, search, and pin/mute/delete.
 - **Calls (`Ctrl+2`):** Filterable call history (`All / Missed / Incoming / Outgoing`), flush dialer keypad with contact matching, active-call overlay, and native Android call handoff.
-- **Photos (`Ctrl+3`):** Aspect-preserved lazy preview grid (no stretching, full-res lightbox on click), real capture-date sorting (`Recent → Oldest`, `Oldest → Recent`, `Name A → Z / Z → A`, `Largest / Smallest`), drag-and-drop import/send, rotate, zoom, copy, save, and delete confirmation.
-- **Apps & Phone Control (`Ctrl+4` / `Ctrl+P`):** Synced app list with real icons and sorting, ADB launch, and a floating **Control screen** window (side volume/power pills, bottom Recents/Home/Back bar, H.264 streaming via `screenrecord` + `ffmpeg` where supported, automatic PNG fallback on ColorOS 16+).
+- **Photos (`Ctrl+3`):** Aspect-preserved lazy preview grid (no stretching, full-res lightbox on click), real capture-date sorting (`Recent → Oldest`, `Oldest → Recent`, `Name A → Z / Z → A`, `Largest / Smallest`), drag-and-drop import/send, labeled lightbox actions (**Favorite**, **Save**, **Send**, **Delete**), rotate, zoom, and copy.
+- **Apps & Wireless Screen Cast (`Ctrl+4` / `Ctrl+P`):** Synced app list with real icons and sorting, app launch, and a floating **Control screen** window powered by user-consented **wireless `MediaProjection` (~30 fps, no USB/ADB or PNG fallback)** with optional Android `AccessibilityService` remote touch/navigation, explicit **`Stopped` / `Requesting` / `Live` / `Paused` / `Error`** states, per-request ID cancellation (closing cancels pending prompts and rejects late connections), and side volume/power + bottom Recents/Home/Back pills.
 - **Contacts (`Ctrl+5`):** A–Z synced directory, favorites filter, sorting (`Favorites first`, `Name A → Z / Z → A`), quick call and message actions.
 - **Ring PC:** Dedicated `ring_pc` event wakes RustLink from the tray, plays a looping native Windows alert WAV (`winmm.dll`), shows a toast, and opens a pulsing **Ringing this PC** overlay with **Stop ringing**.
-- **Bidirectional File Transfer (`Ctrl+H`) & Share Shortcut:** Collision-safe staging, SHA-256 verification, drag-and-drop, and per-user **Share with RustLink** context-menu / `SendTo` shortcut.
+- **Resumable File Transfer (`Ctrl+H`) & Share Shortcut:** Chunked resumable uploads (`4 MB` chunks, per-chunk SHA-256, `409` gap resync), `64 KB` streaming HTTP `Range` (`206`) downloads, live speed/ETA progress bars, Pause/Resume/Cancel on Android, collision-safe staging, drag-and-drop, and per-user **Share with RustLink** context-menu / `SendTo` shortcut.
+- **Full-Color Emoji, Multilingual Text & Accessible UI (`v0.3.1`):** Native `epaint` `color_fonts` (`COLR`/`CPAL`) with Windows `seguiemj.ttf`, `seguisym.ttf`, and `Nirmala.ttc` (Devanagari/Hindi, Gujarati, Tamil, etc.) across all text families; larger WCAG AA-contrast typography, labeled primary actions, `accesskit` accessibility names, responsive `980px+` layouts, and actionable empty/offline states.
 - **PC Remote & Smart OTP (`v0.3.0`):** Local OTP / 2FA code detection inside incoming SMS/notifications with 1-click **Copy** toast and 45s clipboard auto-clear; **PC Remote** controls from Android (Play/Pause, Prev/Next, Vol −/Mute/+, Slide ←/→, Lock PC, and confirmed Sleep PC) gated by PC Settings toggles and audit logs.
 - **Background Mode & Settings (`Ctrl+,`):** Single-instance mutex (`Local\RustLinkSingleInstance`), optional Windows startup toggle (**off by default**), Light / Dark / System themes, wallpaper tint, banner privacy modes, My Devices & Security view, and single-line Features tabs with `|` dividers.
 
@@ -165,10 +166,10 @@ Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk
 **Optional:** `adb` (USB/wireless phone control) and `ffmpeg` (H.264 screen streaming where supported).
 
 ```powershell
-# Run unit tests (22 tests)
+# Run unit tests (30 tests)
 cargo test
 
-# Build optimized low-memory release binary (~10.1 MB)
+# Build optimized low-memory release binary (~13.2 MB static CRT)
 cargo build --release
 
 # Run normally or silently in the system tray
@@ -209,9 +210,11 @@ This project is actively evolving. Here is the honest checklist of known gaps an
 - [x] **Clean Sample Screenshots:** `--capture-dir` binds an ephemeral free port (`0`) so captures never show `"Port already in use"` toasts.
 - [x] **Clipboard Pool & Updater Unit Tests:** Added Rust tests for consecutive dedupe, 20-item capping, echo/stale-overwrite suppression, semver comparison, and SHA-256 digest parsing/verification.
 - [x] **Android Shared Clipboard Pool History:** Displays recent encrypted pool items (`PC` / `Phone` badges, tap to copy) inside **Share & Clipboard**.
+- [x] **Resumable Chunked File Transfers + Live Speed/ETA (`v0.3.1`):** `4 MB` chunked uploads with per-chunk SHA-256, `409` gap resync, `64 KB` streaming HTTP `Range` downloads, and Android Pause/Resume/Cancel controls.
+- [x] **True 30 fps Wireless Screen Cast on ColorOS 16+ (`v0.3.1`):** User-authorized `MediaProjection` casting over pinned `/ws/screen` with optional `AccessibilityService` touch, explicit state machine, and request-ID cancel propagation (PNG fallback removed).
+- [x] **Instant Media Sync, Seek & Full-Color Emoji / Indic Text (`v0.3.1`):** Real-time `MediaSession` callbacks with interactive seek bar, `epaint` `color_fonts` (`seguiemj.ttf`, `seguisym.ttf`, `Nirmala.ttc`), larger contrast-checked UI, and labeled primary actions.
 - [ ] **Android Release Signing Guide:** Document custom release keystore setup cleanly (without committing secrets) and add repeatable APK versioning.
-- [ ] **PC↔Phone Large-File Transfer Verification:** Benchmark large files (100 MB–2 GB), add live transfer speed/progress percentage, pause/cancel/resume, and verify reconnect recovery.
-- [ ] **True 30–60 fps Screen Streaming on ColorOS 16+:** Explore user-authorized `MediaProjection` or bundled `scrcpy`-style server streaming where OEMs block `adb shell screenrecord`.
+- [ ] **Large-File (100 MB–2 GB) Field Benchmark:** Run real multi-hundred-MB and 2 GB PC↔phone transfer stress benchmarks across Wi-Fi and Tailscale.
 
 ### Desktop (Windows)
 - [ ] **Native Windows Toast API:** Replace PowerShell-invoked toast notifications with direct WinRT / `windows-rs` toast calls for instant zero-spawn alerts.
@@ -241,7 +244,7 @@ This project is actively evolving. Here is the honest checklist of known gaps an
 
 ## Known OS Limitations
 - **Android 10–16 Background Clipboard Privacy:** Android's `ClipboardService` (`op=29`) blocks normal apps (including foreground services) from reading the clipboard while another app is in focus. Only the focused window, the active default keyboard (IME), or a preinstalled privileged system app can read silently in the background. RustLink works cleanly within Android's rules via **Send to PC**, the notification **Send clipboard** button, the **Quick Settings tile**, and automatic sync on app open.
-- **ColorOS 16+ (Oppo / OnePlus / Realme Android 16):** `/system/bin/screenrecord` is blocked under `adb shell` SELinux, so **Control screen** automatically falls back to fast compressed PNG streaming (~2–3 fps) instead of 30–60 fps H.264.
+- **ColorOS 16+ (Oppo / OnePlus / Realme Android 16):** `/system/bin/screenrecord` is blocked under `adb shell` SELinux. RustLink removes PNG polling fallback and uses encrypted wireless **`MediaProjection` screen casting** (~30 fps, no USB/ADB required) with optional `AccessibilityService` remote touch.
 - **Non-default SMS `read=1`:** Android restricts `content://sms` write access to the default SMS app; opening a thread on PC persists read state on PC and clears the mirrored Android notification.
 
 ## Project Layout
