@@ -113,6 +113,8 @@ pub struct RustLinkApp {
     update_exe_url: Option<String>,
     update_exe_sha256: Option<String>,
     update_latest_version: Option<String>,
+    pending_otp_clear: Option<(String, Instant)>,
+    last_otp_seen: Option<(String, Instant)>,
     _rt: tokio::runtime::Runtime,
     capture: Option<CaptureState>,
 }
@@ -398,6 +400,8 @@ impl RustLinkApp {
             update_exe_url: None,
             update_exe_sha256: None,
             update_latest_version: None,
+            pending_otp_clear: None,
+            last_otp_seen: None,
             _rt: rt,
             capture,
         };
@@ -778,7 +782,49 @@ impl RustLinkApp {
             body: body.into(),
             source: source.into(),
             created_at: Local::now(),
+            action_label: None,
+            action_copy_text: None,
+            is_otp: false,
         });
+    }
+
+    fn maybe_prompt_otp(&mut self, text: &str, sender: &str) {
+        if !self.settings.otp_smart_copy || self.capture.is_some() {
+            return;
+        }
+        let Some(code) = platform::extract_otp_code(text) else {
+            return;
+        };
+        if let Some((prev, at)) = &self.last_otp_seen
+            && prev == &code
+            && at.elapsed() < StdDuration::from_secs(60)
+        {
+            return;
+        }
+        self.last_otp_seen = Some((code.clone(), Instant::now()));
+        let clear_secs = self.settings.otp_auto_clear_secs;
+        let body = if clear_secs > 0 {
+            format!("From {sender} • auto-clears {clear_secs}s after copy")
+        } else {
+            format!("From {sender}")
+        };
+        self.toasts.push(ToastBanner {
+            id: Uuid::new_v4().simple().to_string(),
+            title: format!("OTP code: {code}"),
+            body,
+            source: "Security".into(),
+            created_at: Local::now(),
+            action_label: Some(format!("Copy {code}")),
+            action_copy_text: Some(code.clone()),
+            is_otp: true,
+        });
+        if let Some(ref tray) = self.tray {
+            tray.show_main_window();
+        }
+        platform::show_windows_toast(
+            "Verification code detected",
+            &format!("Code {code} from {sender} — click Copy inside RustLink."),
+        );
     }
 
     fn notify_desktop(&mut self, title: &str, body: &str, source: &str, app_name: Option<&str>) {
@@ -1272,6 +1318,7 @@ impl RustLinkApp {
                     if self.settings.messages_banners {
                         self.notify_desktop(&sender, &body, "Messages", None);
                     }
+                    self.maybe_prompt_otp(&body, &sender);
                 }
                 ServerEvent::SyncMessages { threads } => {
                     if !threads.is_empty() {
@@ -1544,6 +1591,35 @@ impl RustLinkApp {
                     self.push_toast("Ring PC", msg.clone(), "Device");
                     platform::show_windows_toast("Ring PC alert", &msg);
                 }
+                ServerEvent::PcControl { action } => {
+                    let Some((label, is_power)) = platform::classify_pc_control_action(&action) else {
+                        self.db.log_audit("pc_control_rejected", &action);
+                        continue;
+                    };
+                    let allowed = if is_power {
+                        self.settings.allow_remote_pc_control && self.settings.allow_remote_power_actions
+                    } else {
+                        self.settings.allow_remote_pc_control
+                    };
+                    if !allowed {
+                        self.db.log_audit("pc_control_blocked", &action);
+                        self.push_toast("PC Remote blocked", format!("{label} is disabled in Settings."), "Security");
+                        continue;
+                    }
+                    match platform::execute_pc_control(&action) {
+                        Ok(done_lbl) => {
+                            self.db.log_audit("pc_control", done_lbl);
+                            if is_power {
+                                self.push_toast("PC Remote", format!("{done_lbl} triggered from phone"), "Device");
+                            }
+                        }
+                        Err(e) => {
+                            self.db.log_audit("pc_control_error", &e);
+                            self.push_toast("PC Remote error", e, "Device");
+                        }
+                    }
+                    self.refresh_audit();
+                }
                 ServerEvent::IncomingNotification { app_name, title, body } => {
                     self.settings
                         .notifications_per_app
@@ -1566,6 +1642,7 @@ impl RustLinkApp {
                     self.data.notifications.insert(0, notif);
                     self.data.recalc_unread();
                     self.notify_desktop(&format!("{app_name}: {title}"), &body, "Notifications", Some(&app_name));
+                    self.maybe_prompt_otp(&format!("{title} {body}"), &app_name);
                 }
                 ServerEvent::IncomingClipboard { text, ts_ms } => {
                     if self.settings.cross_device_copy_paste && !text.trim().is_empty() {
@@ -2771,7 +2848,36 @@ impl eframe::App for RustLinkApp {
         if dialogs::render_ring_pc_overlay(ui.ctx(), &mut self.ring_pc_alert, self.has_fluent_icons, p) {
             platform::stop_ring_alert_sound();
         }
-        dialogs::render_toasts(ui, &mut self.toasts, &self.settings, self.active_call.is_some(), p);
+        if let Some((code, started)) = self.pending_otp_clear.clone() {
+            let secs = self.settings.otp_auto_clear_secs as u64;
+            if secs == 0 {
+                self.pending_otp_clear = None;
+            } else if started.elapsed() >= StdDuration::from_secs(secs) {
+                self.pending_otp_clear = None;
+                if platform::get_clipboard_text().as_deref() == Some(code.as_str()) {
+                    let _ = platform::set_clipboard_text("");
+                    self.last_clipboard.clear();
+                    self.push_toast("OTP cleared", "Removed verification code from clipboard.", "Security");
+                }
+            } else {
+                ui.ctx().request_repaint_after(StdDuration::from_secs(1));
+            }
+        }
+        if let Some((copied_val, is_otp)) =
+            dialogs::render_toasts(ui, &mut self.toasts, &self.settings, self.active_call.is_some(), p)
+        {
+            if platform::set_clipboard_text(&copied_val) {
+                self.last_clipboard = copied_val.clone();
+                if is_otp && self.settings.otp_auto_clear_secs > 0 {
+                    self.pending_otp_clear = Some((copied_val.clone(), Instant::now()));
+                    self.push_toast(
+                        "OTP copied",
+                        format!("Will auto-clear clipboard in {}s.", self.settings.otp_auto_clear_secs),
+                        "Security",
+                    );
+                }
+            }
+        }
         self.tick_capture(ui.ctx());
     }
 }

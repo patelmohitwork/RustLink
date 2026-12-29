@@ -106,6 +106,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_otp_clear_secs() -> u32 {
+    45
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -195,6 +199,14 @@ pub struct AppSettings {
 
     // --- Cross-device features / File Transfer / Hotspot ---
     pub cross_device_copy_paste: bool,
+    #[serde(default = "default_true")]
+    pub otp_smart_copy: bool,
+    #[serde(default = "default_otp_clear_secs")]
+    pub otp_auto_clear_secs: u32,
+    #[serde(default = "default_true")]
+    pub allow_remote_pc_control: bool,
+    #[serde(default = "default_true")]
+    pub allow_remote_power_actions: bool,
     pub file_transfer_folder: String,
     pub instant_hotspot_enabled: bool,
 
@@ -284,6 +296,10 @@ impl Default for AppSettings {
             audio_player_enabled: true,
 
             cross_device_copy_paste: true,
+            otp_smart_copy: true,
+            otp_auto_clear_secs: 45,
+            allow_remote_pc_control: true,
+            allow_remote_power_actions: true,
             file_transfer_folder: downloads.to_string_lossy().to_string(),
             instant_hotspot_enabled: false,
 

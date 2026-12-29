@@ -901,6 +901,30 @@ fn render_features(
                 p,
             );
             ui.add_space(6.0);
+            dirty |= setting_toggle_row(
+                ui,
+                "Smart OTP / 2FA code copy (local only)",
+                "Detects 4–8 digit verification codes in incoming SMS/alerts for 1-click copy with 45s clipboard auto-clear.",
+                &mut s.otp_smart_copy,
+                p,
+            );
+            ui.add_space(6.0);
+            dirty |= setting_toggle_row(
+                ui,
+                "Allow phone to control PC media, volume & slides",
+                "Lets your paired Android app send Play/Pause, Next/Prev, Volume, Mute, and presentation arrow keys.",
+                &mut s.allow_remote_pc_control,
+                p,
+            );
+            ui.add_space(6.0);
+            dirty |= setting_toggle_row(
+                ui,
+                "Allow phone to lock or sleep this PC",
+                "Enables Lock PC and Sleep PC (with confirmation prompt on phone).",
+                &mut s.allow_remote_power_actions,
+                p,
+            );
+            ui.add_space(6.0);
             card_frame(p).show(ui, |ui| {
                 ui.label(RichText::new("Transferred files will save to").strong().color(p.text_primary));
                 ui.label(RichText::new(&s.file_transfer_folder).size(12.5).color(p.text_secondary));

@@ -365,6 +365,45 @@ class MainActivity : AppCompatActivity() {
                 toast("No active media session — grant Notification Access if music is playing")
             }
         }
+
+        val pcControls = listOf(
+            b.btnPcPrev to "media_prev",
+            b.btnPcPlayPause to "media_play_pause",
+            b.btnPcNext to "media_next",
+            b.btnPcVolDown to "vol_down",
+            b.btnPcMute to "vol_mute",
+            b.btnPcVolUp to "vol_up",
+            b.btnPcSlidePrev to "slide_prev",
+            b.btnPcSlideNext to "slide_next"
+        )
+        for ((view, action) in pcControls) {
+            view.setOnClickListener {
+                if (!RustLinkSyncService.sendPcControl(action)) {
+                    toast("Connect to your PC first")
+                }
+            }
+        }
+        b.btnPcLock.setOnClickListener {
+            if (RustLinkSyncService.sendPcControl("lock_pc")) {
+                toast("Sent Lock PC command")
+            } else {
+                toast("Connect to your PC first")
+            }
+        }
+        b.btnPcSleep.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Sleep PC?")
+                .setMessage("Put your connected Windows PC to sleep now?")
+                .setPositiveButton("Sleep") { _, _ ->
+                    if (RustLinkSyncService.sendPcControl("sleep_pc")) {
+                        toast("Sent Sleep PC command")
+                    } else {
+                        toast("Connect to your PC first")
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 
     private fun updateClipboardTile() {

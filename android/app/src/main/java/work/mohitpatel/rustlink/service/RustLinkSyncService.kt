@@ -1254,6 +1254,12 @@ class RustLinkSyncService : Service() {
                 .put("device_name", Build.MODEL),
         )
 
+        fun sendPcControl(action: String): Boolean = sendEvent(
+            JSONObject()
+                .put("type", "pc_control")
+                .put("action", action)
+        )
+
         fun shareUrl(url: String, title: String = url): Boolean = sendEvent(
             JSONObject()
                 .put("type", "browser_url")

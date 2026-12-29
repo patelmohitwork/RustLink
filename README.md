@@ -137,6 +137,7 @@ flowchart LR
 - **Contacts (`Ctrl+5`):** A–Z synced directory, favorites filter, sorting (`Favorites first`, `Name A → Z / Z → A`), quick call and message actions.
 - **Ring PC:** Dedicated `ring_pc` event wakes RustLink from the tray, plays a looping native Windows alert WAV (`winmm.dll`), shows a toast, and opens a pulsing **Ringing this PC** overlay with **Stop ringing**.
 - **Bidirectional File Transfer (`Ctrl+H`) & Share Shortcut:** Collision-safe staging, SHA-256 verification, drag-and-drop, and per-user **Share with RustLink** context-menu / `SendTo` shortcut.
+- **PC Remote & Smart OTP (`v0.3.0`):** Local OTP / 2FA code detection inside incoming SMS/notifications with 1-click **Copy** toast and 45s clipboard auto-clear; **PC Remote** controls from Android (Play/Pause, Prev/Next, Vol −/Mute/+, Slide ←/→, Lock PC, and confirmed Sleep PC) gated by PC Settings toggles and audit logs.
 - **Background Mode & Settings (`Ctrl+,`):** Single-instance mutex (`Local\RustLinkSingleInstance`), optional Windows startup toggle (**off by default**), Light / Dark / System themes, wallpaper tint, banner privacy modes, My Devices & Security view, and single-line Features tabs with `|` dividers.
 
 ### Shared Clipboard Pool (PC ↔ Android)
@@ -164,7 +165,7 @@ Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk
 **Optional:** `adb` (USB/wireless phone control) and `ffmpeg` (H.264 screen streaming where supported).
 
 ```powershell
-# Run unit tests (19 tests)
+# Run unit tests (22 tests)
 cargo test
 
 # Build optimized low-memory release binary (~10.1 MB)

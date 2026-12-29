@@ -244,6 +244,9 @@ pub struct ToastBanner {
     pub body: String,
     pub source: String,
     pub created_at: DateTime<Local>,
+    pub action_label: Option<String>,
+    pub action_copy_text: Option<String>,
+    pub is_otp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

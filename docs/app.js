@@ -70,7 +70,9 @@
     { area: "security", title: "Constant-time auth & pairing abuse limits", desc: "SHA-256 hashed CSPRNG bearer tokens checked before multipart/WS extractors, one-time 5-minute pairing PINs (410 Gone), and per-IP rate limiting (429).", tags: ["Security", "API"] },
     { area: "security", title: "Static-CRT Windows build & Bluetooth IP sync", desc: "Windows release exe statically links the MSVC CRT (zero VCRUNTIME140.dll dependency). Win32 Bluetooth RFCOMM responder advertises changed PC IPs (works on Android 12–16 with BLUETOOTH_CONNECT only).", tags: ["Windows", "Security"] },
     { area: "security", title: "SHA-256 verified in-app GitHub OTA updates", desc: "Both Windows and Android check GitHub Releases API, stream new binaries/APKs over HTTPS, verify the release SHA-256 digest before installing, and hand off cleanly to the detached updater or Android Package Installer.", tags: ["Windows", "Android", "OTA"] },
-    { area: "clipboard", title: "Android encrypted clipboard pool history", desc: "Share & Clipboard displays recent synced pool entries with PC/Phone badges and one-tap copy, stored encrypted inside Android Keystore.", tags: ["Clipboard", "Android"] }
+    { area: "clipboard", title: "Android encrypted clipboard pool history", desc: "Share & Clipboard displays recent synced pool entries with PC/Phone badges and one-tap copy, stored encrypted inside Android Keystore.", tags: ["Clipboard", "Android"] },
+    { area: "security", title: "Local OTP / 2FA smart copy & auto-clear", desc: "Detects 4–8 digit verification codes inside mirrored SMS/notifications locally (with strict false-positive guards), shows a 1-click Copy button, and clears the Windows clipboard after 45 seconds.", tags: ["Security", "Windows"] },
+    { area: "android", title: "PC Remote (Media, Volume, Slides & Power)", desc: "Control Windows playback, volume/mute, presentation arrow keys, Lock PC, and confirmed Sleep PC directly from Android's Devices tab over pinned WSS.", tags: ["Android", "Windows"] }
   ];
 
   const ROADMAP = [

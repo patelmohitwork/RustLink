@@ -585,23 +585,27 @@ pub fn render_toasts(
     settings: &AppSettings,
     has_active_call: bool,
     p: Palette,
-) {
+) -> Option<(String, bool)> {
     if !settings.show_notification_banners || toasts.is_empty() {
         toasts.clear();
-        return;
+        return None;
     }
     let now = Local::now();
-    toasts.retain(|t| now.signed_duration_since(t.created_at).num_seconds() < 5);
+    toasts.retain(|t| {
+        let ttl = if t.action_copy_text.is_some() { 15 } else { 5 };
+        now.signed_duration_since(t.created_at).num_seconds() < ttl
+    });
     if toasts.len() > 3 {
         let drop_n = toasts.len() - 3;
         toasts.drain(0..drop_n);
     }
     if toasts.is_empty() {
-        return;
+        return None;
     }
 
     let bottom_offset = if has_active_call { -156.0 } else { -76.0 };
     let mut dismiss_idx: Option<usize> = None;
+    let mut copied_action: Option<(String, bool)> = None;
 
     egui::Area::new(egui::Id::unique("toast_banners"))
         .fade_in(false)
@@ -625,7 +629,7 @@ pub fn render_toasts(
                         color: p.shadow_color,
                     })
                     .show(ui, |ui| {
-                        ui.set_width(264.0);
+                        ui.set_width(276.0);
                         ui.horizontal(|ui| {
                             ui.label(semibold(&title, 13.0, p.text_primary));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -645,6 +649,16 @@ pub fn render_toasts(
                             ui.add_space(2.0);
                             ui.label(RichText::new(body).size(12.0).color(p.text_secondary));
                         }
+                        if let (Some(lbl), Some(copy_val)) = (&t.action_label, &t.action_copy_text) {
+                            ui.add_space(8.0);
+                            if primary_button(ui, lbl.clone(), p)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                copied_action = Some((copy_val.clone(), t.is_otp));
+                                dismiss_idx = Some(idx);
+                            }
+                        }
                     });
                 ui.add_space(8.0);
             }
@@ -655,4 +669,5 @@ pub fn render_toasts(
     {
         toasts.remove(i);
     }
+    copied_action
 }

@@ -542,6 +542,53 @@
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- PC Remote Controls -->
+                <TextView
+                    style="@style/RlSectionTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:text="PC Remote" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="12dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+                        <TextView android:id="@+id/btnPcPrev" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Prev" android:textColor="@color/rl_text" android:textSize="12.5sp" />
+                        <TextView android:id="@+id/btnPcPlayPause" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginHorizontal="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_primary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Play / Pause" android:textColor="@color/rl_on_primary" android:textSize="12.5sp" />
+                        <TextView android:id="@+id/btnPcNext" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Next" android:textColor="@color/rl_text" android:textSize="12.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+                        <TextView android:id="@+id/btnPcVolDown" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Vol −" android:textColor="@color/rl_text" android:textSize="12.5sp" />
+                        <TextView android:id="@+id/btnPcMute" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginHorizontal="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Mute" android:textColor="@color/rl_text" android:textSize="12.5sp" />
+                        <TextView android:id="@+id/btnPcVolUp" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginStart="4dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Vol +" android:textColor="@color/rl_text" android:textSize="12.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+                        <TextView android:id="@+id/btnPcSlidePrev" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Slide ←" android:textColor="@color/rl_text_muted" android:textSize="12sp" />
+                        <TextView android:id="@+id/btnPcSlideNext" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Slide →" android:textColor="@color/rl_text_muted" android:textSize="12sp" />
+                        <TextView android:id="@+id/btnPcLock" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginHorizontal="3dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Lock" android:textColor="@color/rl_text" android:textSize="12sp" />
+                        <TextView android:id="@+id/btnPcSleep" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginStart="3dp" android:layout_weight="1" android:background="@drawable/bg_btn_secondary" android:clickable="true" android:focusable="true" android:fontFamily="@font/instrument_sans_semibold" android:gravity="center" android:text="Sleep" android:textColor="@color/rl_error" android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Other Paired PCs -->
                 <TextView
                     style="@style/RlSectionTitle"

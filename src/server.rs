@@ -156,6 +156,9 @@ pub enum ServerEvent {
     RingPc {
         device_name: String,
     },
+    PcControl {
+        action: String,
+    },
     IncomingClipboard {
         text: String,
         ts_ms: i64,
@@ -1085,6 +1088,13 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                             .unwrap_or("Paired phone")
                             .to_string();
                         let _ = state.tx_to_ui.send(ServerEvent::RingPc { device_name });
+                    }
+                    "pc_control" => {
+                        if let Some(action) = v.get("action").and_then(|x| x.as_str()) {
+                            let _ = state.tx_to_ui.send(ServerEvent::PcControl {
+                                action: action.to_string(),
+                            });
+                        }
                     }
                     "notification" => {
                         let app_name = v.get("app_name").and_then(|x| x.as_str()).unwrap_or("App").to_string();

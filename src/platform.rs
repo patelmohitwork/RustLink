@@ -864,6 +864,202 @@ mod update_tests {
     }
 }
 
+/// Extracts a 4–8 digit OTP / 2FA verification code locally from SMS or notification text.
+/// Uses strict keyword and false-positive guards so prices, order IDs, dates, and phone
+/// numbers do not trigger spurious prompts.
+pub fn extract_otp_code(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let has_intent = [
+        "otp",
+        "verification code",
+        "verify",
+        "one-time",
+        "one time",
+        "passcode",
+        "security code",
+        "login code",
+        "sign-in code",
+        "sign in code",
+        "auth code",
+        "2fa",
+        "mfa",
+        "secret code",
+        "your code",
+        "code is",
+        "code:",
+        "pin is",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if !has_intent {
+        return None;
+    }
+
+    let tokens: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '.' | '!' | '?' | '(' | ')' | '[' | ']' | '"' | '\''))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut fallback: Option<String> = None;
+    for (idx, raw_tok) in tokens.iter().enumerate() {
+        let prev_lower = idx
+            .checked_sub(1)
+            .map(|i| tokens[i].to_ascii_lowercase())
+            .unwrap_or_default();
+        // Skip currency amounts and phone prefixes.
+        if raw_tok.starts_with(['$', '₹', '€', '£', '+'])
+            || matches!(prev_lower.as_str(), "rs" | "inr" | "usd" | "eur" | "gbp" | "call" | "tel" | "order" | "ref" | "no" | "id" | "#")
+        {
+            continue;
+        }
+        // Skip clock times or ISO dates (e.g., 14:30, 2026-12-29).
+        if raw_tok.contains(':') || raw_tok.contains('/') {
+            continue;
+        }
+        // Allow Google-style "G-592014" prefix and hyphenated "123-456" / "1234-5678".
+        let candidate = if let Some(rest) = raw_tok.strip_prefix("G-").or_else(|| raw_tok.strip_prefix("g-")) {
+            rest.to_string()
+        } else if let Some((a, b)) = raw_tok.split_once('-') {
+            if a.len() >= 3 && b.len() >= 3 && a.len() + b.len() <= 8
+                && a.bytes().all(|x| x.is_ascii_digit())
+                && b.bytes().all(|x| x.is_ascii_digit())
+            {
+                format!("{a}{b}")
+            } else {
+                continue;
+            }
+        } else {
+            raw_tok.trim_start_matches("code:").trim_start_matches("CODE:").to_string()
+        };
+
+        if !(4..=8).contains(&candidate.len()) || !candidate.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        // Avoid matching bare 4-digit years unless adjacent to an OTP keyword.
+        let near_kw = matches!(prev_lower.as_str(), "otp" | "code" | "is" | "use" | "enter" | "pin" | "passcode" | "is:");
+        if candidate.len() == 4
+            && let Ok(year) = candidate.parse::<u32>()
+            && (1990..=2099).contains(&year)
+            && !near_kw
+        {
+            continue;
+        }
+        if candidate.len() == 6 || near_kw {
+            return Some(candidate);
+        }
+        if fallback.is_none() {
+            fallback = Some(candidate);
+        }
+    }
+    fallback
+}
+
+/// Validates whether `action` is a supported PC remote control command and whether it
+/// belongs to the privileged power category (`lock_pc`, `sleep_pc`).
+pub fn classify_pc_control_action(action: &str) -> Option<(&'static str, bool)> {
+    match action {
+        "media_play_pause" => Some(("Media Play/Pause", false)),
+        "media_next" => Some(("Next Track", false)),
+        "media_prev" => Some(("Previous Track", false)),
+        "vol_up" => Some(("Volume Up", false)),
+        "vol_down" => Some(("Volume Down", false)),
+        "vol_mute" => Some(("Mute / Unmute", false)),
+        "slide_prev" => Some(("Previous Slide", false)),
+        "slide_next" => Some(("Next Slide", false)),
+        "lock_pc" => Some(("Lock PC", true)),
+        "sleep_pc" => Some(("Sleep PC", true)),
+        _ => None,
+    }
+}
+
+/// Executes a whitelisted PC remote control command via native Win32 APIs (zero subprocess flash).
+pub fn execute_pc_control(action: &str) -> Result<&'static str, String> {
+    let (label, _) = classify_pc_control_action(action)
+        .ok_or_else(|| format!("Unsupported PC control action: {action}"))?;
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+            fn LockWorkStation() -> i32;
+        }
+        #[link(name = "powrprof")]
+        unsafe extern "system" {
+            fn SetSuspendState(b_hibernate: u8, b_force: u8, b_wakeup_events_disabled: u8) -> u8;
+        }
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        let press_vk = |vk: u8| {
+            // SAFETY: Standard Win32 virtual-key press/release pair with no pointers.
+            unsafe {
+                keybd_event(vk, 0, 0, 0);
+                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+            }
+        };
+        match action {
+            "media_play_pause" => press_vk(0xB3),
+            "media_next" => press_vk(0xB0),
+            "media_prev" => press_vk(0xB1),
+            "vol_up" => press_vk(0xAF),
+            "vol_down" => press_vk(0xAE),
+            "vol_mute" => press_vk(0xAD),
+            "slide_prev" => press_vk(0x25),
+            "slide_next" => press_vk(0x27),
+            "lock_pc" => {
+                // SAFETY: Takes no arguments.
+                let ok = unsafe { LockWorkStation() };
+                if ok == 0 {
+                    return Err("Windows declined LockWorkStation.".into());
+                }
+            }
+            "sleep_pc" => {
+                // SAFETY: Sleeps system cleanly (non-forced, wake events enabled).
+                let ok = unsafe { SetSuspendState(0, 0, 0) };
+                if ok == 0 {
+                    return Err("Windows declined suspend/sleep request.".into());
+                }
+            }
+            _ => unreachable!(),
+        }
+        Ok(label)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(label)
+    }
+}
+
+#[cfg(test)]
+mod otp_and_control_tests {
+    use super::{classify_pc_control_action, extract_otp_code};
+
+    #[test]
+    fn extracts_real_otp_formats() {
+        assert_eq!(extract_otp_code("Your OTP is 482913. Do not share it.").as_deref(), Some("482913"));
+        assert_eq!(extract_otp_code("G-592014 is your Google verification code.").as_deref(), Some("592014"));
+        assert_eq!(extract_otp_code("Use 123-456 as your login code.").as_deref(), Some("123456"));
+        assert_eq!(extract_otp_code("Use 8492 to verify your sign-in.").as_deref(), Some("8492"));
+        assert_eq!(extract_otp_code("Security code: 90123456").as_deref(), Some("90123456"));
+    }
+
+    #[test]
+    fn rejects_non_otp_messages() {
+        assert_eq!(extract_otp_code("Order #98421034 has shipped!"), None);
+        assert_eq!(extract_otp_code("Your balance is ₹4500.00 today."), None);
+        assert_eq!(extract_otp_code("Call +1 555 234 8910 tomorrow at 14:30."), None);
+        assert_eq!(extract_otp_code("Verify your receipt for $1250 by 2026."), None);
+        assert_eq!(extract_otp_code("Your OTP code has expired."), None);
+    }
+
+    #[test]
+    fn classifies_pc_control_allowlist() {
+        assert_eq!(classify_pc_control_action("media_play_pause"), Some(("Media Play/Pause", false)));
+        assert_eq!(classify_pc_control_action("lock_pc"), Some(("Lock PC", true)));
+        assert_eq!(classify_pc_control_action("sleep_pc"), Some(("Sleep PC", true)));
+        assert_eq!(classify_pc_control_action("shutdown_pc"), None);
+        assert_eq!(classify_pc_control_action("format_c"), None);
+    }
+}
+
 pub fn build_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
     if let Ok(img) = image::load_from_memory(LOGO_PNG) {
