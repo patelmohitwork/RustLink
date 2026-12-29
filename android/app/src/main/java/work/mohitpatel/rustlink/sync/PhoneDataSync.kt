@@ -301,6 +301,18 @@ object PhoneDataSync {
             if (title.isBlank()) return null
             val artist = md.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
             val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+            val durationMs = md.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+            val rawState = ctrl.playbackState
+            val posMs = if (rawState != null) {
+                val base = rawState.position.coerceAtLeast(0L)
+                val elapsed = if (playing && rawState.lastPositionUpdateTime > 0L) {
+                    ((android.os.SystemClock.elapsedRealtime() - rawState.lastPositionUpdateTime).coerceAtLeast(0L) *
+                        rawState.playbackSpeed.coerceAtLeast(1f)).toLong()
+                } else 0L
+                val est = base + elapsed
+                if (durationMs > 0L) est.coerceAtMost(durationMs) else est
+            } else 0L
+            val speed = rawState?.playbackSpeed ?: if (playing) 1f else 0f
             val appName = runCatching {
                 val ai = context.packageManager.getApplicationInfo(ctrl.packageName, 0)
                 context.packageManager.getApplicationLabel(ai).toString()
@@ -312,6 +324,9 @@ object PhoneDataSync {
                 .put("source_app", appName)
                 .put("title", title)
                 .put("artist", artist)
+                .put("position_ms", posMs)
+                .put("duration_ms", durationMs)
+                .put("speed", speed.toDouble())
         }.getOrNull()
     }
 

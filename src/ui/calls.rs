@@ -71,9 +71,27 @@ pub fn render_calls(
                 .fill(p.bg_window)
                 .inner_margin(egui::Margin::symmetric(24, 20))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    if hist_w >= 540.0 {
+                        ui.horizontal(|ui| {
+                            ui.label(heading("Recent calls", 24.0, p.text_primary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                segmented_pill(
+                                    ui,
+                                    &mut st.filter,
+                                    &[
+                                        (CallFilter::All, "All"),
+                                        (CallFilter::Missed, "Missed"),
+                                        (CallFilter::Incoming, "Incoming"),
+                                        (CallFilter::Outgoing, "Outgoing"),
+                                    ],
+                                    p,
+                                );
+                            });
+                        });
+                    } else {
                         ui.label(heading("Recent calls", 24.0, p.text_primary));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
                             segmented_pill(
                                 ui,
                                 &mut st.filter,
@@ -86,7 +104,7 @@ pub fn render_calls(
                                 p,
                             );
                         });
-                    });
+                    }
                     ui.add_space(12.0);
                     search_input(ui, &mut st.search_query, "Search call history...", p);
                     ui.add_space(12.0);
@@ -113,18 +131,37 @@ pub fn render_calls(
                         .id_salt("calls_history")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            if call_indices.is_empty() {
+                                ui.add_space(48.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(icon_text(icons::PHONE, 34.0, p.text_muted, has_icons));
+                                    ui.add_space(8.0);
+                                    if !data.calls.is_empty() {
+                                        ui.label(semibold("No matching calls", 15.0, p.text_primary));
+                                        ui.label(RichText::new("Try another filter or clear your search.").size(13.0).color(p.text_secondary));
+                                        ui.add_space(10.0);
+                                        if crate::theme::secondary_button(ui, "Show all calls", p).clicked() {
+                                            st.filter = CallFilter::All;
+                                            st.search_query.clear();
+                                        }
+                                    } else {
+                                        ui.label(semibold("No calls synced yet", 15.0, p.text_primary));
+                                        ui.label(RichText::new("Grant Call Log & Phone permissions on your phone, then click Sync.").size(13.0).color(p.text_secondary));
+                                    }
+                                });
+                            }
                             for (pos, idx) in call_indices.into_iter().enumerate() {
                                 let c = &data.calls[idx];
                                 card_frame(p).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         let (ab, af) = contact_avatar_colors(c.avatar_color, p, pos == 0);
-                                        avatar_circle(ui, &initials_for(&c.name), ab, af, 38.0);
-                                        ui.add_space(4.0);
+                                        avatar_circle(ui, &initials_for(&c.name), ab, af, 40.0);
+                                        ui.add_space(6.0);
                                         ui.vertical(|ui| {
                                             ui.label(semibold(
                                                 &c.name,
-                                                14.0,
+                                                14.5,
                                                 if c.direction == CallDirection::Missed { p.danger } else { p.text_primary },
                                             ));
                                             ui.horizontal(|ui| {
@@ -134,21 +171,29 @@ pub fn render_calls(
                                                     CallDirection::Outgoing => (icons::CALL_OUT, "Outgoing", p.text_secondary),
                                                     CallDirection::Missed => (icons::CALL_MISS, "Missed", p.danger),
                                                 };
-                                                ui.label(icon_text(icon, 10.5, col, has_icons));
+                                                ui.label(icon_text(icon, 11.5, col, has_icons));
                                                 let dur = if c.duration_secs > 0 {
                                                     format!(" • {}", format_duration(c.duration_secs))
                                                 } else {
                                                     String::new()
                                                 };
-                                                ui.label(mono(format!("{lbl} • {}{dur}", relative_time(c.timestamp)), 11.5, p.text_secondary));
+                                                ui.label(mono(format!("{lbl} • {}{dur}", relative_time(c.timestamp)), 12.0, p.text_secondary));
                                             });
                                         });
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
-                                            if icon_square_btn(ui, icons::MESSAGE, 32.0, false, has_icons, p, "Message") {
+                                            if icon_square_btn(ui, icons::MESSAGE, 34.0, false, has_icons, p, "Message caller") {
                                                 actions.message_contact = Some(c.name.clone());
                                             }
-                                            if icon_square_btn(ui, icons::PHONE, 32.0, false, has_icons, p, "Call back") {
+                                            if crate::theme::labeled_toolbar_btn(
+                                                ui,
+                                                icons::PHONE,
+                                                "Call",
+                                                false,
+                                                has_icons,
+                                                p,
+                                                &format!("Call {}", c.name),
+                                            ) {
                                                 actions.start_call = Some((c.name.clone(), c.number.clone()));
                                             }
                                         });
@@ -282,7 +327,7 @@ pub fn render_calls(
                     ui.add_space(14.0);
                     ui.label(
                         RichText::new("Emergency calling is not supported over RustLink. Use your phone directly for emergency calls.")
-                            .size(11.0)
+                            .size(12.0)
                             .color(p.text_muted),
                     );
                 });

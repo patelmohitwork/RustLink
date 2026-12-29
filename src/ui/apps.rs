@@ -55,6 +55,8 @@ pub struct AppsActions {
     pub open_file_transfer: bool,
     pub refresh_adb_screen: bool,
     pub open_control_window: bool,
+    pub request_screen_cast: bool,
+    pub cancel_screen_cast: bool,
     pub launch_package: Option<String>,
     pub toast: Option<(String, String)>,
 }
@@ -72,6 +74,8 @@ pub fn render_apps(
     st: &mut AppsUiState,
     app_icons_dir: &Path,
     screen_seq: u64,
+    cast_state: &crate::server::CastState,
+    cast_detail: &str,
     has_icons: bool,
     p: Palette,
 ) -> AppsActions {
@@ -79,6 +83,8 @@ pub fn render_apps(
         open_file_transfer: false,
         refresh_adb_screen: false,
         open_control_window: false,
+        request_screen_cast: false,
+        cancel_screen_cast: false,
         launch_package: None,
         toast: None,
     };
@@ -171,16 +177,66 @@ pub fn render_apps(
 
                             ui.add_space(16.0);
                             ui.vertical(|ui| {
-                                ui.label(semibold("Phone screen & remote control", 16.0, p.text_primary));
-                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(semibold("Phone screen & remote control", 16.5, p.text_primary));
+                                    let (pill_col, pill_lbl) = match cast_state {
+                                        crate::server::CastState::Live { .. } => (p.success, "Live"),
+                                        crate::server::CastState::Paused { .. } => (p.warning, "Paused"),
+                                        crate::server::CastState::Requesting { .. } => (p.accent, "Requesting…"),
+                                        crate::server::CastState::Error { .. } => (p.danger, "Error"),
+                                        crate::server::CastState::Stopped => (p.text_muted, "Stopped"),
+                                    };
+                                    crate::theme::status_pill(ui, pill_lbl, pill_col);
+                                });
+                                ui.add_space(3.0);
+                                let sub_txt = match cast_state {
+                                    crate::server::CastState::Error { message } => message.clone(),
+                                    crate::server::CastState::Requesting { .. } => {
+                                        "Waiting for approval on your phone. Click Cancel request or close Control screen to abort.".into()
+                                    }
+                                    crate::server::CastState::Live { .. } => {
+                                        "Encrypted wireless screen cast is live. Use Open control screen to tap or Stop cast to end.".into()
+                                    }
+                                    crate::server::CastState::Paused { .. } => {
+                                        "Cast is paused — open Control screen to resume or click Stop cast.".into()
+                                    }
+                                    crate::server::CastState::Stopped => {
+                                        if !cast_detail.is_empty() && cast_detail != "Ready to request screen cast from your phone." {
+                                            cast_detail.to_string()
+                                        } else {
+                                            "Ask your phone to cast directly over encrypted TLS (high FPS, no USB needed).".into()
+                                        }
+                                    }
+                                };
                                 ui.label(
-                                    RichText::new("Opens a separate floating Control screen window (30–60 fps H.264 stream) with side volume/power buttons and bottom nav (Ctrl + P).")
-                                        .size(12.5)
-                                        .color(p.text_secondary),
+                                    RichText::new(sub_txt)
+                                        .size(13.0)
+                                        .color(if matches!(cast_state, crate::server::CastState::Error { .. }) { p.danger } else { p.text_secondary }),
                                 );
                                 ui.add_space(10.0);
-                                ui.horizontal(|ui| {
-                                    if primary_button(ui, format!("{}  Open control screen", if has_icons { icons::MOBILE } else { "" }), p).clicked() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                    if cast_state.is_requesting() || cast_state.is_active_session() {
+                                        let lbl = if cast_state.is_requesting() { "Cancel request" } else { "Stop cast" };
+                                        let stop_btn = egui::Button::new(semibold(lbl, 13.0, Color32::WHITE))
+                                            .fill(p.danger)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(egui::vec2(0.0, CONTROL_H));
+                                        if ui.add(stop_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            actions.cancel_screen_cast = true;
+                                        }
+                                    } else {
+                                        let primary_lbl = if matches!(cast_state, crate::server::CastState::Error { .. }) {
+                                            format!("{}  Retry cast", if has_icons { icons::REFRESH } else { "↻" })
+                                        } else {
+                                            format!("{}  Ask phone to cast", if has_icons { icons::MOBILE } else { "" })
+                                        };
+                                        if primary_button(ui, primary_lbl, p).clicked() {
+                                            actions.request_screen_cast = true;
+                                        }
+                                    }
+                                    if secondary_button(ui, "Open control screen", p).clicked() {
                                         actions.open_control_window = true;
                                     }
                                     if secondary_button(ui, format!("{} Refresh preview", if has_icons { icons::REFRESH } else { "↻" }), p).clicked() {
@@ -220,9 +276,29 @@ pub fn render_apps(
                         AppSort::NameDesc => data.apps[b].name.to_lowercase().cmp(&data.apps[a].name.to_lowercase()),
                         AppSort::PackageAsc => data.apps[a].package_name.to_lowercase().cmp(&data.apps[b].package_name.to_lowercase()),
                     });
-                    ui.label(semibold("All apps", 14.0, p.text_primary));
+                    ui.label(semibold("All apps", 14.5, p.text_primary));
                     ui.add_space(10.0);
-                    render_app_grid(ui, data, st, app_icons_dir, &all, 6, &mut actions, has_icons, p);
+                    if all.is_empty() {
+                        ui.add_space(24.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(semibold(
+                                if data.apps.is_empty() { "No phone apps synced yet" } else { "No apps match your search" },
+                                15.0,
+                                p.text_primary,
+                            ));
+                            ui.label(
+                                RichText::new(if data.apps.is_empty() {
+                                    "Turn on Apps sharing on your phone and click Sync in the top bar."
+                                } else {
+                                    "Clear the search field to show all apps."
+                                })
+                                .size(13.0)
+                                .color(p.text_secondary),
+                            );
+                        });
+                    } else {
+                        render_app_grid(ui, data, st, app_icons_dir, &all, 6, &mut actions, has_icons, p);
+                    }
                 });
         });
     });
@@ -336,7 +412,7 @@ fn render_app_grid(
                             } else {
                                 app_name.clone()
                             };
-                            ui.label(semibold(short, 12.5, p.text_primary));
+                            ui.label(semibold(short, 13.0, p.text_primary));
                         });
                     })
                     .response;

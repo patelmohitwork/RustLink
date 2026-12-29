@@ -75,13 +75,13 @@ pub fn render_left_rail(
                         } else {
                             raw_name
                         };
-                        ui.label(semibold(short_name, 13.5, p.text_primary));
+                        ui.label(semibold(short_name, 14.5, p.text_primary));
                     });
                     let sub = if dev.is_live_lan {
                         if dev.connected {
                             format!("Wi-Fi • {}%", dev.battery_percent)
                         } else {
-                            "Reconnecting…".into()
+                            "Offline — reconnecting…".into()
                         }
                     } else if dev.is_adb {
                         format!("ADB • {}%", dev.battery_percent)
@@ -90,7 +90,7 @@ pub fn render_left_rail(
                     } else {
                         "Disconnected".into()
                     };
-                    ui.label(RichText::new(sub).size(11.5).color(p.text_secondary));
+                    ui.label(RichText::new(sub).size(12.5).color(if dev.connected { p.text_secondary } else { p.warning }));
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -99,16 +99,38 @@ pub fn render_left_rail(
                     let bt_tip = if dev.bluetooth_connected {
                         "Bluetooth RFCOMM IP discovery ready"
                     } else {
-                        "Bluetooth RFCOMM unavailable (enable BT & grant Nearby devices on phone)"
+                        "Bluetooth RFCOMM unavailable — enable Bluetooth & Nearby devices on your phone"
                     };
-                    ui.label(icon_text(icons::BLUETOOTH, 11.5, bt_col, has_icons))
+                    ui.label(icon_text(icons::BLUETOOTH, 13.0, bt_col, has_icons))
                         .on_hover_text(bt_tip);
-                    let wifi_col = if dev.wifi_connected { p.text_secondary } else { p.text_muted };
-                    let wifi_tip = if dev.wifi_connected { "Wi-Fi / network active" } else { "Network offline" };
-                    ui.label(icon_text(icons::WIFI, 11.5, wifi_col, has_icons))
+                    let wifi_col = if dev.wifi_connected { p.text_secondary } else { p.danger };
+                    let wifi_tip = if dev.wifi_connected { "Wi-Fi / network active" } else { "Network offline — check Wi-Fi or Tailscale" };
+                    ui.label(icon_text(icons::WIFI, 13.0, wifi_col, has_icons))
                         .on_hover_text(wifi_tip);
                 });
             });
+
+            // Explicit actionable offline / error status strip
+            if !dev.connected {
+                ui.add_space(8.0);
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 26))
+                    .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 120)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(semibold("Phone offline", 12.0, p.warning));
+                        ui.label(RichText::new("Keep RustLink open on your phone on the same Wi-Fi or Tailscale network, then tap Refresh connection.").size(11.5).color(p.text_secondary));
+                    });
+            } else if !dev.bluetooth_connected {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("BT discovery off • Grant Nearby devices on phone for auto-IP recovery.")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+            }
 
             if !compact_mode {
                 ui.add_space(10.0);
@@ -270,22 +292,28 @@ pub fn render_left_rail(
                 ui.painter().galley(art.center() - mg.size() * 0.5, mg, p.success);
 
                 ui.vertical(|ui| {
-                    ui.set_max_width(118.0);
-                    ui.label(semibold(&data.audio.title, 12.5, p.text_primary));
+                    ui.set_max_width(126.0);
+                    ui.label(semibold(&data.audio.title, 13.5, p.text_primary));
                     let sub = format!("{} • {}", data.audio.artist, data.audio.source_app);
                     let short = if sub.chars().count() > 18 {
                         format!("{}…", sub.chars().take(18).collect::<String>())
                     } else {
                         sub
                     };
-                    ui.label(RichText::new(short).size(11.0).color(p.text_secondary));
+                    ui.label(RichText::new(short).size(11.5).color(p.text_secondary));
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if ui.add_sized([22.0, 22.0], egui::Button::new(icon_text(icons::NEXT, 10.5, p.text_secondary, has_icons)).frame(false)).clicked() {
-                        data.audio.progress = 0.15;
-                        actions.send_command.push(DesktopCommand::AudioControl { action: "next".into() });
+                    if ui.add_sized([22.0, 22.0], egui::Button::new(icon_text(icons::NEXT, 10.5, p.text_secondary, has_icons)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Next track").clicked() {
+                        data.audio.position_ms = 0;
+                        data.audio.progress = 0.0;
+                        data.audio.position_updated_at = Some(std::time::Instant::now());
+                        actions.send_command.push(DesktopCommand::AudioControl {
+                            action: "next".into(),
+                            position_ms: None,
+                            delta_ms: None,
+                        });
                     }
                     let (pp_r, pp_resp) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
                     ui.painter().circle_filled(pp_r.center(), 13.0, if pp_resp.hovered() { p.bg_card_active } else { p.bg_card_hover });
@@ -296,22 +324,117 @@ pub fn render_left_rail(
                     );
                     ui.painter().galley(pp_r.center() - pg.size() * 0.5, pg, p.text_primary);
                     if pp_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let frozen = data.audio.live_position_ms();
+                        data.audio.position_ms = frozen;
+                        data.audio.position_updated_at = Some(std::time::Instant::now());
                         data.audio.playing = !data.audio.playing;
                         actions.send_command.push(DesktopCommand::AudioControl {
                             action: if data.audio.playing { "play" } else { "pause" }.into(),
+                            position_ms: None,
+                            delta_ms: None,
                         });
                     }
-                    if ui.add_sized([22.0, 22.0], egui::Button::new(icon_text(icons::PREV, 10.5, p.text_secondary, has_icons)).frame(false)).clicked() {
+                    if ui.add_sized([22.0, 22.0], egui::Button::new(icon_text(icons::PREV, 10.5, p.text_secondary, has_icons)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Previous track").clicked() {
+                        data.audio.position_ms = 0;
                         data.audio.progress = 0.0;
-                        actions.send_command.push(DesktopCommand::AudioControl { action: "previous".into() });
+                        data.audio.position_updated_at = Some(std::time::Instant::now());
+                        actions.send_command.push(DesktopCommand::AudioControl {
+                            action: "previous".into(),
+                            position_ms: None,
+                            delta_ms: None,
+                        });
                     }
                 });
             });
-            ui.add_space(8.0);
-            let (bar_r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), egui::Sense::hover());
-            ui.painter().rect_filled(bar_r, CornerRadius::same(2), p.border);
-            let fw = bar_r.width() * data.audio.progress.clamp(0.0, 1.0);
-            ui.painter().rect_filled(egui::Rect::from_min_size(bar_r.min, egui::vec2(fw, 3.0)), CornerRadius::same(2), p.accent);
+            ui.add_space(6.0);
+            let live_pos = data.audio.live_position_ms();
+            let live_prog = data.audio.live_progress();
+            let (hit_r, seek_resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 14.0),
+                egui::Sense::click_and_drag(),
+            );
+            let track_h = 4.0;
+            let track_r = egui::Rect::from_center_size(hit_r.center(), egui::vec2(hit_r.width(), track_h));
+            ui.painter().rect_filled(track_r, CornerRadius::same(2), p.border);
+            let fw = track_r.width() * live_prog;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(track_r.min, egui::vec2(fw, track_h)),
+                CornerRadius::same(2),
+                p.accent,
+            );
+            if seek_resp.hovered() || seek_resp.dragged() {
+                ui.painter().circle_filled(
+                    egui::pos2(track_r.left() + fw, track_r.center().y),
+                    5.5,
+                    p.accent,
+                );
+            }
+            let can_seek = data.audio.duration_ms > 0;
+            let seek_resp = if can_seek {
+                seek_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click or drag to seek")
+            } else {
+                seek_resp
+            };
+            if can_seek
+                && (seek_resp.clicked() || seek_resp.drag_stopped())
+                && let Some(pos) = seek_resp.interact_pointer_pos()
+            {
+                let frac = ((pos.x - track_r.left()) / track_r.width().max(1.0)).clamp(0.0, 1.0);
+                let target_ms = (frac as f64 * data.audio.duration_ms as f64).round() as u64;
+                data.audio.position_ms = target_ms;
+                data.audio.progress = frac;
+                data.audio.position_updated_at = Some(std::time::Instant::now());
+                actions.send_command.push(DesktopCommand::AudioControl {
+                    action: "seek".into(),
+                    position_ms: Some(target_ms),
+                    delta_ms: None,
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(crate::theme::mono(crate::state::format_mm_ss(live_pos), 11.5, p.text_secondary));
+                if ui
+                    .add(egui::Label::new(RichText::new("−10s").size(11.5).color(p.accent)).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Seek back 10 seconds")
+                    .clicked()
+                {
+                    let next = live_pos.saturating_sub(10_000);
+                    data.audio.position_ms = next;
+                    data.audio.position_updated_at = Some(std::time::Instant::now());
+                    actions.send_command.push(DesktopCommand::AudioControl {
+                        action: "seek_rel".into(),
+                        position_ms: None,
+                        delta_ms: Some(-10_000),
+                    });
+                }
+                if ui
+                    .add(egui::Label::new(RichText::new("+10s").size(11.5).color(p.accent)).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Seek forward 10 seconds")
+                    .clicked()
+                {
+                    let next = if data.audio.duration_ms > 0 {
+                        live_pos.saturating_add(10_000).min(data.audio.duration_ms)
+                    } else {
+                        live_pos.saturating_add(10_000)
+                    };
+                    data.audio.position_ms = next;
+                    data.audio.position_updated_at = Some(std::time::Instant::now());
+                    actions.send_command.push(DesktopCommand::AudioControl {
+                        action: "seek_rel".into(),
+                        position_ms: None,
+                        delta_ms: Some(10_000),
+                    });
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if data.audio.duration_ms > 0 {
+                        ui.label(crate::theme::mono(crate::state::format_mm_ss(data.audio.duration_ms), 11.5, p.text_secondary));
+                    }
+                });
+            });
         });
     }
 
@@ -320,7 +443,7 @@ pub fn render_left_rail(
     ui.horizontal(|ui| {
         let unread_n = data.notifications.iter().filter(|n| n.unread).count() as u32;
         if ui
-            .add(egui::Label::new(semibold("Notifications", 14.0, p.text_primary)).selectable(false).sense(egui::Sense::click()))
+            .add(egui::Label::new(semibold("Notifications", 15.0, p.text_primary)).selectable(false).sense(egui::Sense::click()))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
@@ -330,7 +453,7 @@ pub fn render_left_rail(
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !data.notifications.is_empty()
                 && ui
-                    .add(egui::Label::new(RichText::new("Clear all").size(11.5).color(p.text_muted)).selectable(false).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new("Clear all").size(12.5).color(p.text_secondary)).selectable(false).sense(egui::Sense::click()))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
             {
@@ -398,17 +521,22 @@ pub fn render_left_rail(
                             3.5,
                             Color32::from_rgb(n.accent[0], n.accent[1], n.accent[2]),
                         );
-                        ui.label(semibold(&n.app_name, 11.5, p.text_primary));
+                        ui.label(semibold(&n.app_name, 12.5, p.text_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(egui::Button::new(icon_text(icons::CLOSE, 9.5, p.text_muted, has_icons)).frame(false)).clicked() {
+                            if ui
+                                .add(egui::Button::new(icon_text(icons::CLOSE, 11.0, p.text_secondary, has_icons)).frame(false))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Dismiss notification")
+                                .clicked()
+                            {
                                 remove_id = Some(n.id.clone());
                             }
-                            ui.label(crate::theme::mono(relative_time(n.timestamp), 10.5, p.text_muted));
+                            ui.label(crate::theme::mono(relative_time(n.timestamp), 11.5, p.text_muted));
                         });
                     });
                     ui.add_space(3.0);
                     if ui
-                        .add(egui::Label::new(semibold(&n.title, 12.5, p.text_primary)).selectable(false).sense(egui::Sense::click()))
+                        .add(egui::Label::new(semibold(&n.title, 13.5, p.text_primary)).selectable(false).sense(egui::Sense::click()))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -418,7 +546,7 @@ pub fn render_left_rail(
                             *active_tab = MainTab::Messages;
                         }
                     }
-                    ui.label(RichText::new(&n.body).size(11.5).color(p.text_secondary));
+                    ui.label(RichText::new(&n.body).size(12.5).color(p.text_secondary));
                     ui.add_space(6.0);
 
                     ui.horizontal(|ui| {
@@ -481,9 +609,14 @@ pub fn render_left_rail(
             if shown == 0 {
                 ui.add_space(18.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(icon_text(icons::BELL, 24.0, p.text_muted, has_icons));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("All caught up").size(12.5).color(p.text_secondary));
+                    ui.label(icon_text(icons::BELL, 26.0, p.text_muted, has_icons));
+                    ui.add_space(6.0);
+                    ui.label(semibold("All caught up", 13.5, p.text_primary));
+                    ui.label(
+                        RichText::new("Enable Notification Access in the phone app to mirror alerts here.")
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
                 });
             }
         });
@@ -549,7 +682,7 @@ fn device_action_btn(
     );
     let text_g = ui.painter().layout_no_wrap(
         label.to_string(),
-        egui::FontId::new(12.0, egui::FontFamily::Name("semibold".into())),
+        egui::FontId::new(12.5, egui::FontFamily::Name("semibold".into())),
         fg,
     );
     let gap = 6.0;
@@ -602,7 +735,7 @@ fn quick_toggle_tile(
     );
     let text_galley = ui.painter().layout_no_wrap(
         label.to_string(),
-        egui::FontId::new(11.0, egui::FontFamily::Name("semibold".into())),
+        egui::FontId::new(12.0, egui::FontFamily::Name("semibold".into())),
         fg,
     );
     let start_y = rect.center().y - (icon_galley.size().y + text_galley.size().y + 2.0) * 0.5;

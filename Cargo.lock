@@ -1366,6 +1366,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -3169,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "rustlink"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -3179,6 +3180,7 @@ dependencies = [
  "directories",
  "eframe",
  "egui",
+ "epaint",
  "futures-util",
  "hex",
  "hyper",
@@ -3945,6 +3947,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.24",
 ]
@@ -3960,6 +3963,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.2",
+ "png",
  "vello_common",
 ]
 

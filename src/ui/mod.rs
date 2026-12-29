@@ -281,6 +281,20 @@ impl RustLinkApp {
             &cert_fingerprint_hex,
         );
 
+        let adb_input_tx = adb::spawn_input_worker();
+        let adb_screen_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let init_palette = Palette::for_mode(settings.effective_is_dark(system_is_dark), None);
+        let control_shared = control_window::ControlWindowShared::new(adb_input_tx, init_palette);
+        let cast_sink = crate::server::ScreenCastSink {
+            frame: control_shared.latest_frame.clone(),
+            seq: control_shared.frame_seq.clone(),
+            fps: control_shared.fps.clone(),
+            backend: control_shared.backend.clone(),
+            active: control_shared.cast_active.clone(),
+            coordinator: control_shared.cast_coordinator.clone(),
+            viewport_id: control_window::ControlWindowShared::viewport_id(),
+        };
+
         let (tx, rx) = mpsc::unbounded_channel();
         let bind_port = if is_capture { 0 } else { settings.server_port };
         let server_handle = spawn_companion_server(
@@ -297,7 +311,9 @@ impl RustLinkApp {
             db.clone(),
             tx,
             cc.egui_ctx.clone(),
+            Some(cast_sink),
         );
+        control_shared.set_server_handle(server_handle.clone());
 
         let audit_count = db.audit_count();
         let recent_audit = db.recent_audit_entries(20);
@@ -306,10 +322,6 @@ impl RustLinkApp {
         let (adb_tx, adb_rx) = mpsc::unbounded_channel();
         let (update_tx, update_rx) = mpsc::unbounded_channel();
         let (update_install_tx, update_install_rx) = mpsc::unbounded_channel();
-        let adb_input_tx = adb::spawn_input_worker();
-        let adb_screen_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let init_palette = Palette::for_mode(settings.effective_is_dark(system_is_dark), None);
-        let control_shared = control_window::ControlWindowShared::new(adb_input_tx, init_palette);
         let tray = if !is_capture {
             if settings.share_context_menu && !platform::is_share_shortcut_enabled() {
                 let _ = platform::set_share_shortcut_enabled(true);
@@ -678,8 +690,7 @@ impl RustLinkApp {
     }
 
     fn open_control_window(&mut self, ctx: &egui::Context) {
-        self.control_shared.open.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.control_shared.live_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.control_shared.mark_opened();
         self.ensure_live_stream_state(ctx);
         ctx.send_viewport_cmd_to(
             control_window::ControlWindowShared::viewport_id(),
@@ -704,7 +715,8 @@ impl RustLinkApp {
         if let Ok(mut g) = self.control_shared.adb_target.lock() {
             *g = target.clone();
         }
-        if want_open && want_live && let Some((adb_p, serial)) = target {
+        let cast_on = self.control_shared.cast_active.load(std::sync::atomic::Ordering::Relaxed);
+        if want_open && want_live && !cast_on && let Some((adb_p, serial)) = target {
             if self.live_stream.is_none() {
                 let stream = adb::LiveScreenStream::start(
                     adb_p,
@@ -1155,6 +1167,30 @@ impl RustLinkApp {
                         d.bluetooth_connected = active;
                     }
                 }
+                ServerEvent::ScreenCastStatus { kind, request_id, detail } => {
+                    match kind {
+                        crate::server::CastEventKind::Live => {
+                            self.control_shared.cast_active.store(true, std::sync::atomic::Ordering::SeqCst);
+                            self.stop_live_stream();
+                            self.push_toast("Screen cast live", detail, "Screen");
+                        }
+                        crate::server::CastEventKind::Stopped => {
+                            self.control_shared.cast_active.store(false, std::sync::atomic::Ordering::SeqCst);
+                            self.push_toast("Screen cast stopped", detail, "Screen");
+                        }
+                        crate::server::CastEventKind::Denied => {
+                            self.control_shared.cast_active.store(false, std::sync::atomic::Ordering::SeqCst);
+                            self.push_toast("Cast permission denied", detail, "Screen");
+                        }
+                        crate::server::CastEventKind::Error => {
+                            self.control_shared.cast_active.store(false, std::sync::atomic::Ordering::SeqCst);
+                            self.push_toast("Screen cast error", detail, "Screen");
+                        }
+                        crate::server::CastEventKind::IgnoredLate => {
+                            self.db.log_audit("cast_late_ignored", &format!("Ignored canceled/late cast request_id={request_id}"));
+                        }
+                    }
+                }
                 ServerEvent::DevicePaired {
                     device_id,
                     token,
@@ -1247,6 +1283,19 @@ impl RustLinkApp {
                         if connected {
                             self.notify_desktop("Phone connected", &format!("{dname} is synced over TLS."), "Device", None);
                         } else {
+                            let cast_drop = self
+                                .control_shared
+                                .cast_coordinator
+                                .lock()
+                                .ok()
+                                .and_then(|mut c| c.on_phone_disconnected());
+                            if let Some((_k, req_id, msg)) = cast_drop {
+                                self.control_shared.cast_active.store(false, std::sync::atomic::Ordering::SeqCst);
+                                self.server_handle.send_command(DesktopCommand::StopScreenCast {
+                                    request_id: Some(req_id),
+                                });
+                                self.push_toast("Screen cast disconnected", msg, "Screen");
+                            }
                             self.notify_desktop("Phone disconnected", &format!("Waiting for {dname} to reconnect…"), "Device", None);
                         }
                     }
@@ -1814,22 +1863,81 @@ impl RustLinkApp {
                     source_app,
                     title,
                     artist,
+                    position_ms,
+                    duration_ms,
+                    playback_speed,
                 } => {
                     self.data.audio.active = active;
                     self.data.audio.playing = playing;
                     self.data.audio.source_app = source_app;
                     self.data.audio.title = title;
                     self.data.audio.artist = artist;
+                    self.data.audio.position_ms = position_ms;
+                    self.data.audio.duration_ms = duration_ms;
+                    self.data.audio.playback_speed = playback_speed;
+                    self.data.audio.position_updated_at = Some(Instant::now());
+                    self.data.audio.progress = if duration_ms > 0 {
+                        (position_ms as f32 / duration_ms as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                }
+                ServerEvent::TransferProgress {
+                    id,
+                    filename,
+                    total_bytes,
+                    bytes_done,
+                    speed_bps,
+                    outgoing,
+                    status,
+                } => {
+                    let progress = if total_bytes > 0 {
+                        (bytes_done as f32 / total_bytes as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
+                        tr.size_bytes = total_bytes;
+                        tr.bytes_done = bytes_done;
+                        tr.progress = progress;
+                        tr.speed_bps = speed_bps;
+                        tr.status = status;
+                    } else {
+                        self.data.transfers.insert(
+                            0,
+                            FileTransferItem {
+                                id,
+                                filename,
+                                size_bytes: total_bytes,
+                                outgoing,
+                                progress,
+                                status,
+                                timestamp: Local::now(),
+                                saved_path: None,
+                                sha256: None,
+                                bytes_done,
+                                speed_bps,
+                            },
+                        );
+                    }
+                }
+                ServerEvent::TransferCanceled { id } => {
+                    if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
+                        tr.status = "Canceled".into();
+                        tr.speed_bps = 0;
+                    }
                 }
                 ServerEvent::FileReceived {
+                    transfer_id,
                     filename,
                     size_bytes,
                     saved_path,
                     sha256,
                     is_image,
                 } => {
+                    let tr_id = transfer_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
                     let tr = FileTransferItem {
-                        id: Uuid::new_v4().simple().to_string(),
+                        id: tr_id.clone(),
                         filename: filename.clone(),
                         size_bytes,
                         outgoing: false,
@@ -1838,9 +1946,15 @@ impl RustLinkApp {
                         timestamp: Local::now(),
                         saved_path: Some(saved_path.clone()),
                         sha256: Some(sha256.clone()),
+                        bytes_done: size_bytes,
+                        speed_bps: 0,
                     };
                     let _ = self.db.save_transfer(&tr, Some(&sha256));
-                    self.data.transfers.insert(0, tr);
+                    if let Some(existing) = self.data.transfers.iter_mut().find(|t| t.id == tr_id) {
+                        *existing = tr;
+                    } else {
+                        self.data.transfers.insert(0, tr);
+                    }
                     if is_image {
                         if let Ok(img) = image::open(&saved_path) {
                             let (w, h) = (img.width(), img.height());
@@ -1875,6 +1989,8 @@ impl RustLinkApp {
                     if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
                         tr.status = "Downloaded by phone".into();
                         tr.progress = 1.0;
+                        tr.bytes_done = tr.size_bytes;
+                        tr.speed_bps = 0;
                     }
                     self.refresh_audit();
                     self.notify_desktop("File delivered", &filename, "File transfer", None);
@@ -2030,8 +2146,7 @@ impl RustLinkApp {
                 self.active_tab = MainTab::Settings;
             }
             if i.modifiers.ctrl && i.key_pressed(Key::P) {
-                self.control_shared.open.store(true, std::sync::atomic::Ordering::SeqCst);
-                self.control_shared.live_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.control_shared.mark_opened();
             }
             if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::D) {
                 let updated = self
@@ -2137,6 +2252,14 @@ impl eframe::App for RustLinkApp {
         if self.pairing.open {
             ui.ctx().request_repaint_after(StdDuration::from_secs(1));
         }
+        if self.settings.audio_player_enabled
+            && self.data.audio.active
+            && self.data.audio.playing
+            && self.data.audio.duration_ms > 0
+            && self.tray.as_ref().is_none_or(|t| t.is_main_visible())
+        {
+            ui.ctx().request_repaint_after(StdDuration::from_secs(1));
+        }
         if let Some((_, started)) = &self.ring_pc_alert {
             if started.elapsed() >= StdDuration::from_secs(15) {
                 platform::stop_ring_alert_sound();
@@ -2157,6 +2280,9 @@ impl eframe::App for RustLinkApp {
         let p = Palette::for_mode(is_dark, wp_tint);
         apply_palette(ui.ctx(), p);
 
+        if let Some(msg) = self.control_shared.check_timeout() {
+            self.push_toast("Cast request timed out", msg, "Screen");
+        }
         if let Ok(mut g) = self.control_shared.palette.lock() {
             *g = p;
         }
@@ -2169,9 +2295,11 @@ impl eframe::App for RustLinkApp {
             );
         }
 
-        // Top Navigation Bar — RustLink Obsidian (56px, centered pill nav + hairline bottom)
+        // Top Navigation Bar — responsive 60px layout with larger text & labeled primary actions
+        let top_w = ui.available_width();
+        let wide_toolbar = top_w >= 1180.0;
         egui::Panel::top("top_nav")
-            .exact_size(56.0)
+            .exact_size(60.0)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
@@ -2185,13 +2313,25 @@ impl eframe::App for RustLinkApp {
                     [egui::pos2(outer.left(), outer.bottom() - 0.5), egui::pos2(outer.right(), outer.bottom() - 0.5)],
                     Stroke::new(1.0, p.border),
                 );
-                let row_rect = ui.available_rect_before_wrap();
                 let msg_unread = *self.data.unread_counts_by_tab.get("messages").unwrap_or(&0);
                 let call_unread = *self.data.unread_counts_by_tab.get("calls").unwrap_or(&0);
+                let ctrl_open = self.control_shared.open.load(std::sync::atomic::Ordering::Relaxed);
+                let cast_state = self
+                    .control_shared
+                    .cast_coordinator
+                    .lock()
+                    .map(|c| c.state.clone())
+                    .unwrap_or(crate::server::CastState::Stopped);
+                let screen_lbl = match cast_state {
+                    crate::server::CastState::Live { .. } => "Screen • Live",
+                    crate::server::CastState::Requesting { .. } => "Screen…",
+                    crate::server::CastState::Paused { .. } => "Screen • Paused",
+                    _ => "Screen",
+                };
 
                 ui.horizontal_centered(|ui| {
                     // Left brand logo (user-supplied RustLink mark)
-                    let (br, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
+                    let (br, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
                     if self.logo_tex.is_none() {
                         let (rgba, w, h) = platform::build_app_icon_rgba();
                         let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
@@ -2206,88 +2346,135 @@ impl eframe::App for RustLinkApp {
                         );
                     }
                     ui.add_space(6.0);
-                    ui.label(heading("RustLink", 19.0, p.text_primary));
+                    ui.label(heading("RustLink", 20.5, p.text_primary));
+                    ui.add_space(if wide_toolbar { 18.0 } else { 10.0 });
 
-                    // Right action square icon buttons
+                    // Main tab navigation pill bar (flows inline — never overlaps toolbar buttons!)
+                    egui::Frame::new()
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(11))
+                        .inner_margin(egui::Margin::symmetric(5, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal_centered(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (tab, icon, label, badge) in [
+                                    (MainTab::Messages, icons::MESSAGE, "Messages", msg_unread),
+                                    (MainTab::Calls, icons::PHONE, "Calls", call_unread),
+                                    (MainTab::Photos, icons::PHOTO, "Photos", 0),
+                                    (MainTab::Apps, icons::APPS, "Apps", 0),
+                                    (MainTab::Contacts, icons::CONTACT, "Contacts", 0),
+                                ] {
+                                    let active = self.active_tab == tab;
+                                    let fill = if active { p.bg_card_hover } else { Color32::TRANSPARENT };
+                                    let fg = if active { p.text_primary } else { p.text_secondary };
+                                    let resp = egui::Frame::new()
+                                        .fill(fill)
+                                        .stroke(if active { Stroke::new(1.0, p.border) } else { Stroke::NONE })
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(if wide_toolbar { 11 } else { 8 }, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.label(icon_text(icon, 13.5, fg, self.has_fluent_icons));
+                                                ui.label(semibold(label, 13.5, fg));
+                                                if badge > 0 && self.settings.show_taskbar_badges {
+                                                    if active {
+                                                        badge_pill(ui, badge, p);
+                                                    } else {
+                                                        muted_badge_pill(ui, badge, p);
+                                                    }
+                                                }
+                                            });
+                                        })
+                                        .response;
+                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, label));
+                                    if resp.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        self.active_tab = tab;
+                                    }
+                                }
+                            });
+                        });
+
+                    // Right action toolbar: visible labels for primary actions + accessible tooltips on icons
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if icon_square_btn(ui, icons::SETTINGS, 32.0, self.active_tab == MainTab::Settings, self.has_fluent_icons, p, "Settings (Ctrl+,)") {
-                            self.active_tab = MainTab::Settings;
-                        }
-                        if icon_square_btn(ui, icons::MOBILE, 32.0, self.control_shared.open.load(std::sync::atomic::Ordering::Relaxed), self.has_fluent_icons, p, "Open Control screen (Ctrl+P)") {
-                            self.open_control_window(ui.ctx());
-                        }
-                        if icon_square_btn(ui, icons::GLOBE, 32.0, self.show_browser_history, self.has_fluent_icons, p, "Recent websites") {
-                            self.show_browser_history = !self.show_browser_history;
-                        }
-                        if icon_square_btn(ui, icons::REFRESH, 32.0, false, self.has_fluent_icons, p, "Sync phone now") {
-                            self.server_handle.send_command(DesktopCommand::SyncNow);
-                            self.notify_desktop("Sync requested", "Asked connected phone to refresh messages, calls, contacts, and apps.", "Sync", None);
-                        }
-                        if icon_square_btn(ui, icons::CLIPBOARD, 32.0, self.show_clipboard_pool, self.has_fluent_icons, p, "Shared clipboard pool") {
-                            self.show_clipboard_pool = !self.show_clipboard_pool;
+                        if wide_toolbar {
+                            if crate::theme::labeled_toolbar_btn(
+                                ui,
+                                icons::SETTINGS,
+                                "Settings",
+                                self.active_tab == MainTab::Settings,
+                                self.has_fluent_icons,
+                                p,
+                                "Settings (Ctrl+,)",
+                            ) {
+                                self.active_tab = MainTab::Settings;
+                            }
+                            if crate::theme::labeled_toolbar_btn(
+                                ui,
+                                icons::MOBILE,
+                                screen_lbl,
+                                ctrl_open,
+                                self.has_fluent_icons,
+                                p,
+                                "Open Control screen window (Ctrl+P)",
+                            ) {
+                                self.open_control_window(ui.ctx());
+                            }
+                            if crate::theme::labeled_toolbar_btn(
+                                ui,
+                                icons::REFRESH,
+                                "Sync",
+                                false,
+                                self.has_fluent_icons,
+                                p,
+                                "Refresh messages, calls, contacts, photos, and apps from phone",
+                            ) {
+                                self.server_handle.send_command(DesktopCommand::SyncNow);
+                                self.notify_desktop("Sync requested", "Asked connected phone to refresh messages, calls, contacts, and apps.", "Sync", None);
+                            }
+                            if icon_square_btn(ui, icons::GLOBE, 34.0, self.show_browser_history, self.has_fluent_icons, p, "Recent websites shared from phone") {
+                                self.show_browser_history = !self.show_browser_history;
+                            }
+                            if icon_square_btn(ui, icons::CLIPBOARD, 34.0, self.show_clipboard_pool, self.has_fluent_icons, p, "Shared clipboard pool") {
+                                self.show_clipboard_pool = !self.show_clipboard_pool;
+                            }
+                        } else {
+                            if icon_square_btn(ui, icons::SETTINGS, 34.0, self.active_tab == MainTab::Settings, self.has_fluent_icons, p, "Settings (Ctrl+,)") {
+                                self.active_tab = MainTab::Settings;
+                            }
+                            if crate::theme::labeled_toolbar_btn(
+                                ui,
+                                icons::MOBILE,
+                                "Screen",
+                                ctrl_open,
+                                self.has_fluent_icons,
+                                p,
+                                "Open Control screen window (Ctrl+P)",
+                            ) {
+                                self.open_control_window(ui.ctx());
+                            }
+                            if icon_square_btn(ui, icons::REFRESH, 34.0, false, self.has_fluent_icons, p, "Sync phone now") {
+                                self.server_handle.send_command(DesktopCommand::SyncNow);
+                                self.notify_desktop("Sync requested", "Asked connected phone to refresh messages, calls, contacts, and apps.", "Sync", None);
+                            }
+                            if icon_square_btn(ui, icons::GLOBE, 34.0, self.show_browser_history, self.has_fluent_icons, p, "Recent websites shared from phone") {
+                                self.show_browser_history = !self.show_browser_history;
+                            }
+                            if icon_square_btn(ui, icons::CLIPBOARD, 34.0, self.show_clipboard_pool, self.has_fluent_icons, p, "Shared clipboard pool") {
+                                self.show_clipboard_pool = !self.show_clipboard_pool;
+                            }
                         }
                     });
                 });
-
-                // Centered floating pill nav bar overlay inside top header
-                let pill_w = 486.0_f32.min((row_rect.width() - 360.0).max(320.0));
-                let pill_rect = egui::Rect::from_center_size(row_rect.center(), egui::vec2(pill_w, 36.0));
-                ui.scope_builder(
-                    egui::UiBuilder::new().max_rect(pill_rect).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-                    |ui| {
-                        egui::Frame::new()
-                            .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(11))
-                            .inner_margin(egui::Margin::symmetric(4, 3))
-                            .show(ui, |ui| {
-                                ui.horizontal_centered(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.0;
-                                    for (tab, icon, label, badge) in [
-                                        (MainTab::Messages, icons::MESSAGE, "Messages", msg_unread),
-                                        (MainTab::Calls, icons::PHONE, "Calls", call_unread),
-                                        (MainTab::Photos, icons::PHOTO, "Photos", 0),
-                                        (MainTab::Apps, icons::APPS, "Apps", 0),
-                                        (MainTab::Contacts, icons::CONTACT, "Contacts", 0),
-                                    ] {
-                                        let active = self.active_tab == tab;
-                                        let fill = if active { p.bg_card_hover } else { Color32::TRANSPARENT };
-                                        let fg = if active { p.text_primary } else { p.text_secondary };
-                                        let resp = egui::Frame::new()
-                                            .fill(fill)
-                                            .corner_radius(CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(10, 5))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                                    ui.label(icon_text(icon, 12.5, fg, self.has_fluent_icons));
-                                                    ui.label(semibold(label, 12.5, fg));
-                                                    if badge > 0 && self.settings.show_taskbar_badges {
-                                                        if active {
-                                                            badge_pill(ui, badge, p);
-                                                        } else {
-                                                            muted_badge_pill(ui, badge, p);
-                                                        }
-                                                    }
-                                                });
-                                            })
-                                            .response;
-                                        if resp.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                            self.active_tab = tab;
-                                        }
-                                    }
-                                });
-                            });
-                    },
-                );
             });
 
-        // Left Device + Notifications Rail (slim 280px, hairline right border)
+        // Left Device + Notifications Rail (292px for crisp readable text)
         let compact_rail = self.active_tab == MainTab::Settings;
         egui::Panel::left("left_rail")
             .resizable(false)
-            .exact_size(276.0)
+            .exact_size(292.0)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
@@ -2518,6 +2705,7 @@ impl eframe::App for RustLinkApp {
                     }
                 }
                 MainTab::Apps => {
+                    let (cast_state, cast_detail) = self.control_shared.current_cast_state();
                     let act = apps::render_apps(
                         ui,
                         &mut self.data,
@@ -2525,6 +2713,8 @@ impl eframe::App for RustLinkApp {
                         &mut self.apps_ui,
                         &self.app_icons_dir,
                         self.adb_screen_seq,
+                        &cast_state,
+                        &cast_detail,
                         self.has_fluent_icons,
                         p,
                     );
@@ -2536,6 +2726,38 @@ impl eframe::App for RustLinkApp {
                     }
                     if act.open_control_window {
                         self.open_control_window(ui.ctx());
+                    }
+                    if act.cancel_screen_cast {
+                        let was_req = cast_state.is_requesting();
+                        self.control_shared.stop_screen_cast(if was_req {
+                            "Cast request canceled."
+                        } else {
+                            "Screen cast stopped."
+                        });
+                        self.push_toast(
+                            if was_req { "Cast request canceled" } else { "Screen cast stopped" },
+                            if was_req {
+                                "Canceled the pending cast request on your phone."
+                            } else {
+                                "Stopped active wireless screen cast."
+                            },
+                            "Screen",
+                        );
+                    }
+                    if act.request_screen_cast {
+                        self.open_control_window(ui.ctx());
+                        match self.control_shared.request_screen_cast() {
+                            Ok(_) => {
+                                self.push_toast(
+                                    "Screen cast requested",
+                                    "Approve the prompt on your phone. Close Control screen or click Cancel to abort.",
+                                    "Screen",
+                                );
+                            }
+                            Err(msg) => {
+                                self.push_toast("Phone offline", msg, "Screen");
+                            }
+                        }
                     }
                     if let Some(pkg) = act.launch_package {
                         self.server_handle.send_command(DesktopCommand::LaunchApp { package_name: pkg });

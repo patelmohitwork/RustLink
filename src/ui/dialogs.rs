@@ -144,6 +144,8 @@ pub fn stage_outgoing_file(
         timestamp: Local::now(),
         saved_path: Some(dest.to_string_lossy().to_string()),
         sha256: if digest.is_empty() { None } else { Some(digest.clone()) },
+        bytes_done: 0,
+        speed_bps: 0,
     };
     Ok((item, digest))
 }
@@ -200,7 +202,12 @@ pub fn render_file_transfer_window(
             ui.separator();
             ui.add_space(8.0);
             if data.transfers.is_empty() {
-                ui.label(RichText::new("No file transfers yet. Upload from your phone companion page or stage files here for encrypted HTTPS download.").size(12.0).color(p.text_muted));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(semibold("No file transfers yet", 14.0, p.text_primary));
+                    ui.label(RichText::new("Select files above to send to your phone over encrypted HTTPS, or share from the phone app.").size(12.5).color(p.text_secondary));
+                    ui.add_space(12.0);
+                });
             } else {
                 egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     for tr in &data.transfers {
@@ -211,7 +218,37 @@ pub fn render_file_transfer_window(
                                 ui.label(icon_text(if tr.outgoing { icons::UPLOAD } else { icons::DOWNLOAD }, 15.0, p.accent, has_icons));
                                 ui.vertical(|ui| {
                                     ui.add(egui::Label::new(semibold(&tr.filename, 13.0, p.text_primary)).truncate());
-                                    ui.label(RichText::new(format!("{} • {} • {}", format_bytes(tr.size_bytes), tr.status, relative_time(tr.timestamp))).size(11.5).color(p.text_secondary));
+                                    let speed_part = if tr.speed_bps > 0 && tr.progress < 1.0 {
+                                        let eta = crate::state::format_eta(tr.bytes_done, tr.size_bytes, tr.speed_bps);
+                                        if eta.is_empty() {
+                                            format!(" • {}/s", format_bytes(tr.speed_bps))
+                                        } else {
+                                            format!(" • {}/s • {eta}", format_bytes(tr.speed_bps))
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} • {}{} • {}",
+                                            format_bytes(tr.size_bytes),
+                                            tr.status,
+                                            speed_part,
+                                            relative_time(tr.timestamp)
+                                        ))
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                    );
+                                    if tr.progress > 0.0 && tr.progress < 1.0 {
+                                        ui.add_space(4.0);
+                                        let pct = (tr.progress * 100.0).clamp(0.0, 100.0);
+                                        ui.add(
+                                            egui::ProgressBar::new(tr.progress.clamp(0.0, 1.0))
+                                                .desired_height(6.0)
+                                                .fill(p.accent)
+                                                .text(format!("{pct:.0}%")),
+                                        );
+                                    }
                                     if let Some(ref h) = tr.sha256 {
                                         let short: String = h.chars().take(16).collect();
                                         ui.label(crate::theme::mono(format!("SHA-256: {short}…"), 10.5, p.success));
@@ -617,9 +654,22 @@ pub fn render_toasts(
                     BannerPreviewMode::SenderOnly => (t.title.clone(), String::new()),
                     BannerPreviewMode::ShowPreviews => (t.title.clone(), t.body.clone()),
                 };
+                let toast_border = if title.to_lowercase().contains("error")
+                    || title.to_lowercase().contains("failed")
+                    || title.to_lowercase().contains("denied")
+                    || title.to_lowercase().contains("offline")
+                    || title.to_lowercase().contains("timed out")
+                    || title.to_lowercase().contains("disconnected")
+                {
+                    p.danger
+                } else if title.to_lowercase().contains("live") {
+                    p.success
+                } else {
+                    p.accent
+                };
                 egui::Frame::new()
                     .fill(p.bg_card)
-                    .stroke(Stroke::new(1.0, p.accent))
+                    .stroke(Stroke::new(1.2, toast_border))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(16, 12))
                     .shadow(egui::Shadow {
@@ -629,16 +679,17 @@ pub fn render_toasts(
                         color: p.shadow_color,
                     })
                     .show(ui, |ui| {
-                        ui.set_width(276.0);
+                        ui.set_width(296.0);
                         ui.horizontal(|ui| {
-                            ui.label(semibold(&title, 13.0, p.text_primary));
+                            ui.label(semibold(&title, 13.5, p.text_primary));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(
-                                        egui::Label::new(RichText::new("×").size(15.0).color(p.text_muted))
+                                        egui::Label::new(RichText::new("×").size(16.0).color(p.text_secondary))
                                             .sense(egui::Sense::click()),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Dismiss alert")
                                     .clicked()
                                 {
                                     dismiss_idx = Some(idx);
@@ -646,8 +697,8 @@ pub fn render_toasts(
                             });
                         });
                         if !body.is_empty() {
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(body).size(12.0).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(body).size(12.5).color(p.text_secondary));
                         }
                         if let (Some(lbl), Some(copy_val)) = (&t.action_label, &t.action_copy_text) {
                             ui.add_space(8.0);

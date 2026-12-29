@@ -726,6 +726,21 @@ class MainActivity : AppCompatActivity() {
                 onRequest = { AppUtils.requestIgnoreBatteryOptimizations(this) }
             )
         )
+        list.add(
+            PermissionEntry(
+                iconRes = R.drawable.ic_mouse,
+                title = "Remote touch control (Accessibility)",
+                description = "Optional: tap, swipe, and navigate wirelessly during screen cast",
+                granted = work.mohitpatel.rustlink.service.RustLinkAccessibilityService.isConnected(),
+                onRequest = {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    }.onFailure {
+                        toast("Open Accessibility Settings to enable RustLink Remote Control")
+                    }
+                }
+            )
+        )
         return list
     }
 
@@ -1130,6 +1145,9 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             RustLinkSyncService.transfersTick.collectLatest { refreshTransfersList() }
         }
+        lifecycleScope.launch {
+            RustLinkSyncService.activeTransfers.collectLatest { refreshTransfersList() }
+        }
     }
 
     private fun renderConnectionState(st: ConnectionUiState) {
@@ -1265,11 +1283,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshTransfersList() {
+        val active = RustLinkSyncService.activeTransfers.value
         val list = store.loadTransfers()
         b.transfersContainer.removeAllViews()
-        b.txtTransfersCount.text = "${list.size} item${if (list.size == 1) "" else "s"}"
-        b.txtNoTransfers.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        val totalCount = active.size + list.size
+        b.txtTransfersCount.text = "$totalCount item${if (totalCount == 1) "" else "s"}"
+        b.txtNoTransfers.visibility = if (totalCount == 0) View.VISIBLE else View.GONE
         val inf = LayoutInflater.from(this)
+        for (a in active) {
+            val row = inf.inflate(R.layout.item_transfer, b.transfersContainer, false)
+            val pct = if (a.totalBytes > 0L) ((a.bytesDone * 100L) / a.totalBytes).toInt().coerceIn(0, 100) else 0
+            val dir = if (a.outgoing) "Sending" else "Receiving"
+            val speedStr = if (!a.paused && a.speedBps > 0L) " • ${AppUtils.formatBytes(a.speedBps)}/s" else ""
+            val etaStr = if (!a.paused && a.speedBps > 0L && a.totalBytes > a.bytesDone) {
+                val secs = (a.totalBytes - a.bytesDone + a.speedBps - 1) / a.speedBps
+                " • ETA ${secs}s"
+            } else ""
+            row.findViewById<ImageView>(R.id.trIcon).setImageResource(
+                if (a.outgoing) R.drawable.ic_upload else R.drawable.ic_file
+            )
+            row.findViewById<TextView>(R.id.trTitle).text = a.filename
+            row.findViewById<TextView>(R.id.trSub).text = if (a.paused) {
+                "${a.status.ifEmpty { "Paused" }} • $pct% (${AppUtils.formatBytes(a.bytesDone)} / ${AppUtils.formatBytes(a.totalBytes)})"
+            } else {
+                "$dir $pct%$speedStr$etaStr"
+            }
+            val bar = row.findViewById<android.widget.ProgressBar>(R.id.trProgress)
+            bar.visibility = View.VISIBLE
+            bar.progress = pct
+            val actionsRow = row.findViewById<LinearLayout>(R.id.trActions)
+            actionsRow.visibility = View.VISIBLE
+            val btnPr = row.findViewById<TextView>(R.id.trPauseResume)
+            btnPr.text = if (a.paused) "Resume" else "Pause"
+            btnPr.setOnClickListener {
+                if (a.paused) RustLinkSyncService.resumeTransfer(a.id)
+                else RustLinkSyncService.pauseTransfer(a.id)
+            }
+            row.findViewById<TextView>(R.id.trCancel).setOnClickListener {
+                RustLinkSyncService.cancelTransfer(a.id)
+            }
+            row.findViewById<ImageView>(R.id.trCheck).visibility = View.GONE
+            b.transfersContainer.addView(row)
+        }
         for (tr in list.take(15)) {
             val row = inf.inflate(R.layout.item_transfer, b.transfersContainer, false)
             val icon = row.findViewById<ImageView>(R.id.trIcon)
@@ -1292,48 +1347,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun uploadSelectedUri(uri: Uri, kind: TransferKind) {
-        val target = RustLinkSyncService.currentTarget() ?: run {
-            toast("Connect to a PC first")
-            return
-        }
         val name = AppUtils.queryDisplayName(this, uri)
-        toast("Uploading $name…")
-        lifecycleScope.launch {
-            RustLinkClient.uploadUri(target.first, target.second, contentResolver, uri, name)
-                .onSuccess { res ->
-                    store.addTransfer(
-                        TransferRecord(
-                            id = UUID.randomUUID().toString(),
-                            filename = res.filename,
-                            sizeBytes = res.bytes,
-                            outgoing = true,
-                            kind = kind,
-                            sha256 = res.sha256,
-                            status = "Sent to PC",
-                            timestampMs = System.currentTimeMillis(),
-                            verified = true
-                        )
-                    )
-                    refreshTransfersList()
-                    toast("Uploaded ${res.filename} (SHA-256 ok)")
-                    RustLinkSyncService.postActivityNotification(
-                        this@MainActivity,
-                        id = 2206,
-                        title = "Sent to PC",
-                        body = "${res.filename} • ${AppUtils.formatBytes(res.bytes)} (SHA-256 verified)",
-                        iconRes = R.drawable.ic_check
-                    )
-                }
-                .onFailure { err ->
-                    toast("Upload failed: ${err.message}")
-                    RustLinkSyncService.postActivityNotification(
-                        this@MainActivity,
-                        id = 2206,
-                        title = "Upload failed",
-                        body = "$name • ${err.message ?: "unknown error"}",
-                        iconRes = R.drawable.ic_file
-                    )
-                }
+        if (RustLinkSyncService.startResumableUpload(uri, name, kind)) {
+            toast("Uploading $name (resumable chunks)…")
+        } else {
+            toast("Connect to a PC first")
         }
     }
 

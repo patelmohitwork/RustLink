@@ -202,6 +202,10 @@ pub struct FileTransferItem {
     pub saved_path: Option<String>,
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(skip)]
+    pub speed_bps: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +224,52 @@ pub struct AudioState {
     pub title: String,
     pub artist: String,
     pub progress: f32,
+    #[serde(default)]
+    pub position_ms: u64,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub playback_speed: f32,
+    #[serde(skip)]
+    pub position_updated_at: Option<std::time::Instant>,
+}
+
+impl AudioState {
+    pub fn live_position_ms(&self) -> u64 {
+        let extra = if self.playing
+            && let Some(t) = self.position_updated_at
+        {
+            let speed = if self.playback_speed > 0.05 { self.playback_speed as f64 } else { 1.0 };
+            (t.elapsed().as_millis() as f64 * speed) as u64
+        } else {
+            0
+        };
+        let raw = self.position_ms.saturating_add(extra);
+        if self.duration_ms > 0 {
+            raw.min(self.duration_ms)
+        } else {
+            raw
+        }
+    }
+
+    pub fn live_progress(&self) -> f32 {
+        if self.duration_ms > 0 {
+            (self.live_position_ms() as f32 / self.duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            self.progress.clamp(0.0, 1.0)
+        }
+    }
+}
+
+pub fn format_mm_ss(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    if mins >= 60 {
+        format!("{}:{:02}:{:02}", mins / 60, mins % 60, secs)
+    } else {
+        format!("{mins}:{secs:02}")
+    }
 }
 
 #[allow(dead_code)]
@@ -497,6 +547,10 @@ impl AppData {
                 title: "No media playing".into(),
                 artist: "Start audio on your phone to control it here".into(),
                 progress: 0.0,
+                position_ms: 0,
+                duration_ms: 0,
+                playback_speed: 1.0,
+                position_updated_at: None,
             },
             clipboard_last_synced: String::new(),
             clipboard_last_ts_ms: 0,
@@ -943,6 +997,10 @@ impl AppData {
                 title: "Midnight Drift".into(),
                 artist: "Lofi Waves".into(),
                 progress: 0.38,
+                position_ms: 82_000,
+                duration_ms: 215_000,
+                playback_speed: 1.0,
+                position_updated_at: None,
             },
             clipboard_last_synced: String::new(),
             clipboard_last_ts_ms: 0,
@@ -1030,6 +1088,20 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+pub fn format_eta(bytes_done: u64, total_bytes: u64, speed_bps: u64) -> String {
+    if total_bytes == 0 || bytes_done >= total_bytes || speed_bps == 0 {
+        return String::new();
+    }
+    let secs = (total_bytes - bytes_done).div_ceil(speed_bps);
+    if secs < 60 {
+        format!("ETA {secs}s")
+    } else if secs < 3600 {
+        format!("ETA {}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("ETA {}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
 pub fn relative_time(dt: DateTime<Local>) -> String {
     let diff = Local::now().signed_duration_since(dt);
     if diff.num_seconds() < 60 {
@@ -1040,5 +1112,44 @@ pub fn relative_time(dt: DateTime<Local>) -> String {
         format!("{}h ago", diff.num_hours())
     } else {
         format!("{}d ago", diff.num_days())
+    }
+}
+
+#[cfg(test)]
+mod audio_tests {
+    use super::{format_mm_ss, AudioState};
+
+    #[test]
+    fn formats_mm_ss_and_hours() {
+        assert_eq!(format_mm_ss(0), "0:00");
+        assert_eq!(format_mm_ss(65_000), "1:05");
+        assert_eq!(format_mm_ss(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn clamps_live_progress_when_paused_or_finished() {
+        let paused = AudioState {
+            active: true,
+            playing: false,
+            source_app: "Music".into(),
+            title: "Track".into(),
+            artist: "Artist".into(),
+            progress: 0.0,
+            position_ms: 90_000,
+            duration_ms: 180_000,
+            playback_speed: 1.0,
+            position_updated_at: Some(std::time::Instant::now() - std::time::Duration::from_secs(30)),
+        };
+        assert_eq!(paused.live_position_ms(), 90_000);
+        assert!((paused.live_progress() - 0.5).abs() < 0.001);
+
+        let finished = AudioState {
+            playing: true,
+            position_ms: 175_000,
+            position_updated_at: Some(std::time::Instant::now() - std::time::Duration::from_secs(20)),
+            ..paused
+        };
+        assert_eq!(finished.live_position_ms(), 180_000);
+        assert!((finished.live_progress() - 1.0).abs() < 0.001);
     }
 }

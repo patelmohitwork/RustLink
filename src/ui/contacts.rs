@@ -2,7 +2,7 @@ use crate::icons::{self, icon_text};
 use crate::settings::AppSettings;
 use crate::state::{AppData, ContactSort};
 use crate::theme::{
-    avatar_circle, card_frame, contact_avatar_colors, heading, icon_square_btn, initials_for,
+    avatar_circle, card_frame, contact_avatar_colors, heading, initials_for,
     mono, primary_button, search_input, secondary_button, semibold, sort_combo, Palette, CONTROL_H,
 };
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
@@ -138,6 +138,25 @@ pub fn render_contacts(
                         .id_salt("contacts_list")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            if contact_indices.is_empty() {
+                                ui.add_space(36.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(semibold(
+                                        if data.contacts.is_empty() { "No contacts synced" } else { "No matching contacts" },
+                                        14.0,
+                                        p.text_primary,
+                                    ));
+                                    ui.label(
+                                        RichText::new(if data.contacts.is_empty() {
+                                            "Grant Contacts permission on your phone, then click Sync."
+                                        } else {
+                                            "Clear search or turn off Favorites filter."
+                                        })
+                                        .size(12.5)
+                                        .color(p.text_secondary),
+                                    );
+                                });
+                            }
                             for idx in contact_indices {
                                 let ct = &data.contacts[idx];
                                 let is_sel = st.selected_contact_id.as_deref() == Some(ct.id.as_str());
@@ -145,26 +164,26 @@ pub fn render_contacts(
                                     .fill(if is_sel { p.bg_card_hover } else { Color32::TRANSPARENT })
                                     .stroke(if is_sel { Stroke::new(1.0, p.border) } else { Stroke::NONE })
                                     .corner_radius(CornerRadius::same(12))
-                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .inner_margin(egui::Margin::symmetric(12, 9))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
                                             let (ab, af) = contact_avatar_colors(ct.avatar_color, p, is_sel);
-                                            avatar_circle(ui, &initials_for(&ct.name), ab, af, 36.0);
+                                            avatar_circle(ui, &initials_for(&ct.name), ab, af, 38.0);
                                             ui.add_space(4.0);
                                             ui.vertical(|ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                                    ui.add(egui::Label::new(semibold(&ct.name, 13.0, p.text_primary)).truncate());
+                                                    ui.add(egui::Label::new(semibold(&ct.name, 14.0, p.text_primary)).truncate());
                                                     if ct.favorite {
-                                                        ui.label(icon_text(icons::STAR_FILL, 10.0, p.warning, has_icons));
+                                                        ui.label(icon_text(icons::STAR_FILL, 11.0, p.warning, has_icons));
                                                     }
                                                     if ct.birthday_today && settings.messages_birthday_badges {
-                                                        ui.label(semibold("BDAY", 9.0, p.warning));
+                                                        ui.label(semibold("BDAY", 10.5, p.warning));
                                                     }
                                                 });
                                                 if let Some((_, num)) = ct.phone_numbers.first() {
-                                                    ui.label(mono(num, 11.5, p.text_secondary));
+                                                    ui.label(mono(num, 12.0, p.text_secondary));
                                                 }
                                             });
                                         });
@@ -242,7 +261,7 @@ pub fn render_contacts(
                                     ui.label(RichText::new(lbl).size(11.5).color(p.text_secondary));
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_square_btn(ui, icons::PHONE, 34.0, false, has_icons, p, "Call") {
+                                    if crate::theme::labeled_toolbar_btn(ui, icons::PHONE, "Call", false, has_icons, p, &format!("Call {num}")) {
                                         actions.start_call = Some((name.clone(), num));
                                     }
                                 });

@@ -3,10 +3,17 @@ package work.mohitpatel.rustlink.service
 import android.Manifest
 import android.app.Notification
 import android.app.RemoteInput
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -24,17 +31,219 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class RustLinkNotificationListener : NotificationListenerService() {
     private val lastPostedByKey = ConcurrentHashMap<String, Long>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val trackedControllers = HashMap<String, Pair<MediaController, MediaController.Callback>>()
+    private var mediaSessionMgr: MediaSessionManager? = null
+    @Volatile
+    private var lastAudioSignature: String = ""
     @Volatile
     private var lastEnrichedSmsId: Long = -1L
+
+    private val sessionsChangedListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+        syncMediaControllers(controllers.orEmpty())
+        pushCurrentMediaSnapshot()
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        startMediaSessionWatcher()
     }
 
     override fun onListenerDisconnected() {
+        stopMediaSessionWatcher()
         if (instance === this) instance = null
         super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        stopMediaSessionWatcher()
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    private fun startMediaSessionWatcher() {
+        runCatching {
+            val msm = getSystemService(MediaSessionManager::class.java) ?: return
+            mediaSessionMgr = msm
+            val cn = ComponentName(this, RustLinkNotificationListener::class.java)
+            msm.addOnActiveSessionsChangedListener(sessionsChangedListener, cn, mainHandler)
+            syncMediaControllers(msm.getActiveSessions(cn))
+            pushCurrentMediaSnapshot()
+        }
+    }
+
+    private fun stopMediaSessionWatcher() {
+        runCatching {
+            mediaSessionMgr?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+        }
+        synchronized(trackedControllers) {
+            for ((ctrl, cb) in trackedControllers.values) {
+                runCatching { ctrl.unregisterCallback(cb) }
+            }
+            trackedControllers.clear()
+        }
+        mediaSessionMgr = null
+    }
+
+    private fun syncMediaControllers(controllers: List<MediaController>) {
+        val activeKeys = controllers.map { it.sessionToken.toString() }.toSet()
+        synchronized(trackedControllers) {
+            val stale = trackedControllers.keys.filterNot { it in activeKeys }
+            for (k in stale) {
+                trackedControllers.remove(k)?.let { (ctrl, cb) ->
+                    runCatching { ctrl.unregisterCallback(cb) }
+                }
+            }
+            for (ctrl in controllers) {
+                val key = ctrl.sessionToken.toString()
+                if (trackedControllers.containsKey(key)) continue
+                val cb = object : MediaController.Callback() {
+                    override fun onMetadataChanged(metadata: MediaMetadata?) {
+                        pushCurrentMediaSnapshot(controllersHint = null)
+                    }
+
+                    override fun onPlaybackStateChanged(state: PlaybackState?) {
+                        pushCurrentMediaSnapshot(controllersHint = null)
+                    }
+
+                    override fun onSessionDestroyed() {
+                        synchronized(trackedControllers) {
+                            trackedControllers.remove(key)
+                        }
+                        pushCurrentMediaSnapshot(controllersHint = null)
+                    }
+                }
+                runCatching {
+                    ctrl.registerCallback(cb, mainHandler)
+                    trackedControllers[key] = ctrl to cb
+                }
+            }
+        }
+    }
+
+    private fun pushCurrentMediaSnapshot(controllersHint: List<MediaController>? = null) {
+        val controllers = controllersHint ?: runCatching {
+            val msm = mediaSessionMgr ?: return
+            val cn = ComponentName(this, RustLinkNotificationListener::class.java)
+            msm.getActiveSessions(cn)
+        }.getOrDefault(emptyList())
+
+        val ctrl = controllers.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull()
+
+        if (ctrl == null) {
+            val sig = "inactive"
+            if (sig != lastAudioSignature) {
+                lastAudioSignature = sig
+                RustLinkSyncService.updateNowPlaying("No media playing", "Synced to PC rail", false)
+                RustLinkSyncService.sendEvent(
+                    JSONObject()
+                        .put("type", "audio")
+                        .put("active", false)
+                        .put("playing", false)
+                        .put("source_app", "")
+                        .put("title", "")
+                        .put("artist", "")
+                )
+            }
+            return
+        }
+
+        val md = ctrl.metadata
+        val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: ""
+        if (title.isBlank()) return
+        val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: ""
+        val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+        val durationMs = (md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+        val rawState = ctrl.playbackState
+        val posMs = if (rawState != null) {
+            val base = rawState.position.coerceAtLeast(0L)
+            val elapsed = if (playing && rawState.lastPositionUpdateTime > 0L) {
+                ((android.os.SystemClock.elapsedRealtime() - rawState.lastPositionUpdateTime).coerceAtLeast(0L) *
+                    rawState.playbackSpeed.coerceAtLeast(1f)).toLong()
+            } else 0L
+            val est = base + elapsed
+            if (durationMs > 0L) est.coerceAtMost(durationMs) else est
+        } else 0L
+        val speed = rawState?.playbackSpeed ?: if (playing) 1f else 0f
+        val appName = runCatching {
+            val ai = packageManager.getApplicationInfo(ctrl.packageName, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(ctrl.packageName)
+
+        // Include 2s position bucket only when state/metadata/duration hasn't already changed,
+        // so scrubbing on the phone immediately updates PC without flooding on normal playback.
+        val posBucket = posMs / 2000L
+        val sig = "$appName|$title|$artist|$playing|$durationMs|$posBucket"
+        val metaChanged = !lastAudioSignature.startsWith("$appName|$title|$artist|$playing|$durationMs|")
+        val jumped = if (!metaChanged && lastAudioSentMs > 0L) {
+            val expected = lastAudioPosMs + if (playing) ((System.currentTimeMillis() - lastAudioSentMs) * speed.coerceAtLeast(1f)).toLong() else 0L
+            kotlin.math.abs(posMs - expected) > 1800L
+        } else true
+        if (!metaChanged && !jumped && sig == lastAudioSignature) return
+        lastAudioSignature = sig
+        lastAudioPosMs = posMs
+        lastAudioSentMs = System.currentTimeMillis()
+
+        val sub = if (artist.isNotBlank()) "$artist • $appName" else appName
+        RustLinkSyncService.updateNowPlaying(title, sub, playing)
+        RustLinkSyncService.sendEvent(
+            JSONObject()
+                .put("type", "audio")
+                .put("active", true)
+                .put("playing", playing)
+                .put("source_app", appName)
+                .put("title", title)
+                .put("artist", artist)
+                .put("position_ms", posMs)
+                .put("duration_ms", durationMs)
+                .put("speed", speed.toDouble())
+        )
+    }
+
+    private var lastAudioPosMs: Long = 0L
+    private var lastAudioSentMs: Long = 0L
+
+    private fun performMediaSeek(positionMs: Long?, deltaMs: Long?) {
+        val msm = mediaSessionMgr ?: return
+        val cn = ComponentName(this, RustLinkNotificationListener::class.java)
+        val controllers = runCatching { msm.getActiveSessions(cn) }.getOrDefault(emptyList())
+        val ctrl = controllers.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull() ?: return
+        val md = ctrl.metadata
+        val durationMs = (md?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceAtLeast(0L)
+        val rawState = ctrl.playbackState
+        val curPos = if (rawState != null) {
+            val base = rawState.position.coerceAtLeast(0L)
+            val playing = rawState.state == PlaybackState.STATE_PLAYING
+            val elapsed = if (playing && rawState.lastPositionUpdateTime > 0L) {
+                ((android.os.SystemClock.elapsedRealtime() - rawState.lastPositionUpdateTime).coerceAtLeast(0L) *
+                    rawState.playbackSpeed.coerceAtLeast(1f)).toLong()
+            } else 0L
+            base + elapsed
+        } else 0L
+        val rawTarget = when {
+            positionMs != null -> positionMs
+            deltaMs != null -> curPos + deltaMs
+            else -> return
+        }.coerceAtLeast(0L)
+        val target = if (durationMs > 0L) rawTarget.coerceAtMost(durationMs) else rawTarget
+        runCatching {
+            ctrl.transportControls.seekTo(target)
+        }
+        mainHandler.postDelayed({
+            lastAudioSignature = ""
+            lastAudioSentMs = 0L
+            pushCurrentMediaSnapshot()
+        }, 180L)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -214,6 +423,20 @@ class RustLinkNotificationListener : NotificationListenerService() {
         private val replyActions = ConcurrentHashMap<String, Notification.Action>()
         @Volatile
         private var instance: RustLinkNotificationListener? = null
+
+        fun refreshNowPlayingNow() {
+            instance?.let { svc ->
+                svc.lastAudioSignature = ""
+                svc.lastAudioSentMs = 0L
+                svc.mainHandler.post { svc.pushCurrentMediaSnapshot() }
+            }
+        }
+
+        fun seekMedia(positionMs: Long?, deltaMs: Long?) {
+            instance?.let { svc ->
+                svc.mainHandler.post { svc.performMediaSeek(positionMs, deltaMs) }
+            }
+        }
 
         fun sendQuickReply(context: android.content.Context, key: String, body: String): Boolean {
             val act = replyActions[key] ?: replyActions.values.lastOrNull() ?: return false

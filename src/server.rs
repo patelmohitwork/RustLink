@@ -185,13 +185,29 @@ pub enum ServerEvent {
         source_app: String,
         title: String,
         artist: String,
+        position_ms: u64,
+        duration_ms: u64,
+        playback_speed: f32,
     },
     FileReceived {
+        transfer_id: Option<String>,
         filename: String,
         size_bytes: u64,
         saved_path: String,
         sha256: String,
         is_image: bool,
+    },
+    TransferProgress {
+        id: String,
+        filename: String,
+        total_bytes: u64,
+        bytes_done: u64,
+        speed_bps: u64,
+        outgoing: bool,
+        status: String,
+    },
+    TransferCanceled {
+        id: String,
     },
     FileDownloadedByPhone {
         id: String,
@@ -207,6 +223,339 @@ pub enum ServerEvent {
         active: bool,
         detail: String,
     },
+    ScreenCastStatus {
+        kind: CastEventKind,
+        request_id: String,
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastEventKind {
+    Live,
+    Stopped,
+    Error,
+    Denied,
+    IgnoredLate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CastState {
+    Stopped,
+    Requesting {
+        request_id: String,
+        started_at: std::time::Instant,
+    },
+    Live {
+        request_id: String,
+        session_id: u64,
+    },
+    Paused {
+        request_id: String,
+        session_id: u64,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl CastState {
+    pub fn is_live(&self) -> bool {
+        matches!(self, CastState::Live { .. })
+    }
+
+    pub fn is_paused(&self) -> bool {
+        matches!(self, CastState::Paused { .. })
+    }
+
+    pub fn is_active_session(&self) -> bool {
+        matches!(self, CastState::Live { .. } | CastState::Paused { .. })
+    }
+
+    pub fn is_requesting(&self) -> bool {
+        matches!(self, CastState::Requesting { .. })
+    }
+
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            CastState::Requesting { request_id, .. }
+            | CastState::Live { request_id, .. }
+            | CastState::Paused { request_id, .. } => Some(request_id.as_str()),
+            _ => None,
+        }
+    }
+}
+
+pub struct CastCoordinator {
+    pub state: CastState,
+    pub window_open: bool,
+    pub status_detail: String,
+    canceled_ids: std::collections::HashSet<String>,
+    canceled_order: std::collections::VecDeque<String>,
+    ws_cancel_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    next_session_id: u64,
+}
+
+impl Default for CastCoordinator {
+    fn default() -> Self {
+        Self {
+            state: CastState::Stopped,
+            window_open: false,
+            status_detail: "Ready to request screen cast from your phone.".into(),
+            canceled_ids: std::collections::HashSet::new(),
+            canceled_order: std::collections::VecDeque::new(),
+            ws_cancel_tx: None,
+            next_session_id: 1,
+        }
+    }
+}
+
+impl CastCoordinator {
+    fn mark_canceled(&mut self, id: String) {
+        if id.is_empty() {
+            return;
+        }
+        if self.canceled_ids.insert(id.clone()) {
+            self.canceled_order.push_back(id);
+            while self.canceled_order.len() > 64 {
+                if let Some(old) = self.canceled_order.pop_front() {
+                    self.canceled_ids.remove(&old);
+                }
+            }
+        }
+    }
+
+    pub fn is_canceled(&self, id: &str) -> bool {
+        !id.is_empty() && self.canceled_ids.contains(id)
+    }
+
+    fn fire_ws_cancel(&mut self) {
+        if let Some(tx) = self.ws_cancel_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Starts a new cast request. Returns any superseded request ID that should be canceled on the phone.
+    pub fn begin_request(&mut self, request_id: String) -> Option<String> {
+        let prev = self.state.request_id().map(|s| s.to_string());
+        if let Some(ref p) = prev {
+            self.mark_canceled(p.clone());
+        }
+        self.fire_ws_cancel();
+        self.window_open = true;
+        self.canceled_ids.remove(&request_id);
+        self.state = CastState::Requesting {
+            request_id,
+            started_at: std::time::Instant::now(),
+        };
+        self.status_detail = "Waiting for approval on phone…".into();
+        prev
+    }
+
+    /// Cancels any pending or active cast session and returns its request ID.
+    pub fn cancel_active(&mut self, detail: &str) -> Option<String> {
+        let prev = self.state.request_id().map(|s| s.to_string());
+        if let Some(ref p) = prev {
+            self.mark_canceled(p.clone());
+        }
+        self.fire_ws_cancel();
+        self.state = CastState::Stopped;
+        self.status_detail = detail.to_string();
+        prev
+    }
+
+    /// Transitions to Error, canceling any active request/socket. Returns canceled request ID if any.
+    pub fn set_error(&mut self, message: impl Into<String>) -> Option<String> {
+        let prev = self.state.request_id().map(|s| s.to_string());
+        if let Some(ref p) = prev {
+            self.mark_canceled(p.clone());
+        }
+        self.fire_ws_cancel();
+        let msg = message.into();
+        self.status_detail = msg.clone();
+        self.state = CastState::Error { message: msg };
+        prev
+    }
+
+    /// Toggles pause when a cast session is Live or Paused. Returns new paused flag.
+    pub fn toggle_pause(&mut self) -> Option<bool> {
+        match self.state.clone() {
+            CastState::Live { request_id, session_id } => {
+                self.state = CastState::Paused { request_id, session_id };
+                self.status_detail = "Cast paused — frames frozen.".into();
+                Some(true)
+            }
+            CastState::Paused { request_id, session_id } => {
+                self.state = CastState::Live { request_id, session_id };
+                self.status_detail = "Live wireless screen cast".into();
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    /// Authorizes an incoming `/ws/screen` connection. Rejects late, canceled, or unsolicited sockets.
+    pub fn try_accept_ws(
+        &mut self,
+        request_id: &str,
+        cancel_tx: tokio::sync::oneshot::Sender<()>,
+    ) -> Option<u64> {
+        if !self.window_open || request_id.is_empty() || self.is_canceled(request_id) {
+            return None;
+        }
+        match &self.state {
+            CastState::Requesting { request_id: active_id, .. } if active_id == request_id => {
+                let session_id = self.next_session_id;
+                self.next_session_id = self.next_session_id.wrapping_add(1).max(1);
+                self.fire_ws_cancel();
+                self.ws_cancel_tx = Some(cancel_tx);
+                self.state = CastState::Live {
+                    request_id: request_id.to_string(),
+                    session_id,
+                };
+                self.status_detail = "Live wireless screen cast connected".into();
+                Some(session_id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Handles `/ws/screen` teardown for `session_id`; ignores stale sockets.
+    pub fn on_ws_closed(&mut self, session_id: u64) -> Option<(CastEventKind, String, String)> {
+        match &self.state {
+            CastState::Live { request_id, session_id: cur }
+            | CastState::Paused { request_id, session_id: cur }
+                if *cur == session_id =>
+            {
+                let req_id = request_id.clone();
+                self.ws_cancel_tx = None;
+                let msg = "Screen cast disconnected. Reconnect your phone or click Retry cast.".to_string();
+                self.state = CastState::Error { message: msg.clone() };
+                self.status_detail = msg.clone();
+                Some((CastEventKind::Error, req_id, msg))
+            }
+            _ => None,
+        }
+    }
+
+    /// Handles Android `cast_status` messages (denied / error / canceled / waiting).
+    pub fn on_phone_cast_status(
+        &mut self,
+        request_id: &str,
+        status: &str,
+        reason: &str,
+    ) -> Option<(CastEventKind, String)> {
+        if request_id.is_empty() || self.is_canceled(request_id) {
+            return None;
+        }
+        if self.state.request_id() != Some(request_id) {
+            return None;
+        }
+        match status {
+            "denied" => {
+                self.mark_canceled(request_id.to_string());
+                self.fire_ws_cancel();
+                let msg = if reason.trim().is_empty() {
+                    "Screen cast permission was denied on your phone.".to_string()
+                } else {
+                    reason.trim().to_string()
+                };
+                self.state = CastState::Error { message: msg.clone() };
+                self.status_detail = msg.clone();
+                Some((CastEventKind::Denied, msg))
+            }
+            "error" => {
+                self.mark_canceled(request_id.to_string());
+                self.fire_ws_cancel();
+                let msg = if reason.trim().is_empty() {
+                    "Phone failed to start screen casting.".to_string()
+                } else {
+                    reason.trim().to_string()
+                };
+                self.state = CastState::Error { message: msg.clone() };
+                self.status_detail = msg.clone();
+                Some((CastEventKind::Error, msg))
+            }
+            "canceled" => {
+                self.mark_canceled(request_id.to_string());
+                self.fire_ws_cancel();
+                let msg = "Screen cast canceled on phone.".to_string();
+                self.state = CastState::Stopped;
+                self.status_detail = msg.clone();
+                Some((CastEventKind::Stopped, msg))
+            }
+            "waiting" => {
+                if matches!(self.state, CastState::Requesting { .. }) {
+                    self.status_detail = if reason.trim().is_empty() {
+                        "Prompt sent to phone — tap the notification to approve.".to_string()
+                    } else {
+                        reason.trim().to_string()
+                    };
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Cancels any pending request or marks live cast disconnected when the main WSS drops.
+    pub fn on_phone_disconnected(&mut self) -> Option<(CastEventKind, String, String)> {
+        let req_id = self.state.request_id().map(|s| s.to_string())?;
+        self.mark_canceled(req_id.clone());
+        self.fire_ws_cancel();
+        let msg = if self.state.is_requesting() {
+            "Phone disconnected before screen cast started. Reconnect and try again.".to_string()
+        } else {
+            "Phone disconnected during screen cast. Reconnect and click Retry cast.".to_string()
+        };
+        self.state = CastState::Error { message: msg.clone() };
+        self.status_detail = msg.clone();
+        Some((CastEventKind::Error, req_id, msg))
+    }
+
+    /// Auto-expires a pending `Requesting` session after `max_wait`.
+    pub fn check_timeout(&mut self, max_wait: std::time::Duration) -> Option<(String, String)> {
+        let (req_id, elapsed) = match &self.state {
+            CastState::Requesting { request_id, started_at } => (request_id.clone(), started_at.elapsed()),
+            _ => return None,
+        };
+        if elapsed >= max_wait {
+            self.mark_canceled(req_id.clone());
+            self.fire_ws_cancel();
+            let msg = format!(
+                "Cast request timed out after {}s. Check your phone notifications and click Retry cast.",
+                max_wait.as_secs()
+            );
+            self.state = CastState::Error { message: msg.clone() };
+            self.status_detail = msg.clone();
+            Some((req_id, msg))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ScreenCastSink {
+    pub frame: Arc<Mutex<Option<crate::adb::PhoneScreenFrame>>>,
+    pub seq: Arc<std::sync::atomic::AtomicU64>,
+    pub fps: Arc<Mutex<f32>>,
+    pub backend: Arc<Mutex<String>>,
+    pub active: Arc<std::sync::atomic::AtomicBool>,
+    pub coordinator: Arc<Mutex<CastCoordinator>>,
+    pub viewport_id: egui::ViewportId,
+}
+
+pub fn parse_rlsc_packet(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RLSC" {
+        return None;
+    }
+    let phone_w = u16::from_be_bytes([bytes[4], bytes[5]]) as u32;
+    let phone_h = u16::from_be_bytes([bytes[6], bytes[7]]) as u32;
+    if phone_w == 0 || phone_h == 0 {
+        return None;
+    }
+    Some((phone_w, phone_h, &bytes[8..]))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,7 +565,13 @@ pub enum DesktopCommand {
     ReplyNotification { id: String, body: String },
     SetDnd { enabled: bool },
     SetRinger { mode: String },
-    AudioControl { action: String },
+    AudioControl {
+        action: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        delta_ms: Option<i64>,
+    },
     Clipboard {
         text: String,
         ts_ms: i64,
@@ -235,6 +590,30 @@ pub enum DesktopCommand {
         thread_id: String,
         phone_number: String,
         contact_name: String,
+    },
+    StartScreenCast {
+        request_id: String,
+    },
+    StopScreenCast {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
+    RemoteInput {
+        kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        x2: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        y2: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        keycode: Option<i32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     SyncNow,
 }
@@ -256,6 +635,7 @@ struct SharedServer {
     ctx: egui::Context,
     bound_port: Arc<Mutex<u16>>,
     active_ws: Arc<Mutex<HashMap<String, usize>>>,
+    cast_sink: Option<ScreenCastSink>,
 }
 
 #[derive(Clone)]
@@ -318,13 +698,121 @@ impl ServerHandle {
     }
 }
 
+const CHUNK_SIZE_BYTES: usize = 4 * 1024 * 1024;
+const STREAM_BUF_BYTES: usize = 64 * 1024;
+const MAX_RESUMABLE_BYTES: u64 = 16 * 1024 * 1024 * 1024; // 16 GiB safety cap
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ResumableUploadMeta {
+    transfer_id: String,
+    filename: String,
+    total_bytes: u64,
+    expected_sha256: Option<String>,
+    created_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct UploadInitRequest {
+    #[serde(default)]
+    transfer_id: Option<String>,
+    filename: String,
+    total_bytes: u64,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+pub fn sanitize_transfer_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if (8..=64).contains(&trimmed.len())
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Parses a single HTTP `Range: bytes=start-end` header against `total_len`.
+/// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` if absent/unsupported,
+/// or `Err(())` if unsatisfiable (`416 Range Not Satisfiable`).
+pub fn parse_http_range(header_val: &str, total_len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let s = header_val.trim();
+    let Some(spec) = s.strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    if total_len == 0 || spec.contains(',') {
+        return Err(());
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return Err(());
+    };
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        // Suffix range: bytes=-N
+        let suffix: u64 = end_s.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Ok(Some((start, total_len - 1)));
+    }
+    let start: u64 = start_s.parse().map_err(|_| ())?;
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if end_s.is_empty() {
+        total_len - 1
+    } else {
+        let parsed: u64 = end_s.parse().map_err(|_| ())?;
+        if parsed < start {
+            return Err(());
+        }
+        parsed.min(total_len - 1)
+    };
+    Ok(Some((start, end)))
+}
+
+fn sha256_file_streaming(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("Open for hash failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; STREAM_BUF_BYTES];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("Read for hash failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn partial_dir(download_dir: &std::path::Path) -> PathBuf {
+    download_dir.join(".rustlink_partial")
+}
+
 fn build_router(shared: SharedServer) -> Router {
     let protected = Router::new()
         .route("/api/upload", post(api_upload))
+        .route("/api/transfers/upload/init", post(api_resumable_init))
+        .route(
+            "/api/transfers/upload/{id}",
+            get(api_resumable_status).delete(api_resumable_cancel),
+        )
+        .route(
+            "/api/transfers/upload/{id}/chunk",
+            post(api_resumable_chunk).layer(DefaultBodyLimit::max(CHUNK_SIZE_BYTES * 2)),
+        )
+        .route("/api/transfers/upload/{id}/complete", post(api_resumable_complete))
         .route("/api/files", get(api_list_files))
         .route("/api/files/{id}", get(api_download_file))
         .route("/api/state", get(api_state))
         .route("/ws", get(ws_handler))
+        .route("/ws/screen", get(ws_screen_handler))
         // Auth middleware runs BEFORE Multipart / WebSocketUpgrade extractors!
         .route_layer(middleware::from_fn_with_state(shared.clone(), require_token));
 
@@ -352,6 +840,7 @@ pub fn spawn_companion_server(
     db: EncryptedDb,
     tx_to_ui: mpsc::UnboundedSender<ServerEvent>,
     ctx: egui::Context,
+    cast_sink: Option<ScreenCastSink>,
 ) -> ServerHandle {
     let (cmd_tx, _) = broadcast::channel::<DesktopCommand>(128);
     let expected_pin = Arc::new(Mutex::new(pin));
@@ -382,6 +871,7 @@ pub fn spawn_companion_server(
         ctx: ctx.clone(),
         bound_port: bound_port.clone(),
         active_ws,
+        cast_sink,
     };
 
     let tls_for_loop = tls_cfg_arc.clone();
@@ -744,7 +1234,10 @@ async fn api_list_files(State(state): State<SharedServer>) -> impl IntoResponse 
 async fn api_download_file(
     State(state): State<SharedServer>,
     AxumPath(id): AxumPath<String>,
+    req_headers: axum::http::HeaderMap,
 ) -> Response {
+    use std::io::{Read, Seek, SeekFrom};
+
     let Some(meta) = state.db.get_outgoing_transfer(&id) else {
         return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "File not found" }))).into_response();
     };
@@ -765,29 +1258,480 @@ async fn api_download_file(
         state.db.log_audit("path_escape_blocked", &meta.filename);
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "Path outside transfer folder" }))).into_response();
     }
-    let file_to_read = canon_file.clone();
-    let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(&file_to_read)).await else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed reading file" }))).into_response();
+    let Ok(file_meta) = std::fs::metadata(&canon_file) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "File missing on disk" }))).into_response();
     };
-    let _ = state.db.update_transfer_status(&meta.id, "Downloaded by phone", 1.0);
-    state.db.log_audit("file_sent", &meta.filename);
-    let _ = state.tx_to_ui.send(ServerEvent::FileDownloadedByPhone {
-        id: meta.id,
-        filename: meta.filename.clone(),
-    });
-    state.ctx.request_repaint();
+    let total_len = file_meta.len();
+    let range_res = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|r| parse_http_range(r, total_len));
+    let (start, end, is_partial) = match range_res {
+        Some(Ok(Some((s, e)))) => (s, e, true),
+        Some(Err(())) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{total_len}"))
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+        }
+        _ => (0, total_len.saturating_sub(1), false),
+    };
+    let send_len = if total_len == 0 { 0 } else { (end - start) + 1 };
+
+    let Ok(mut file) = std::fs::File::open(&canon_file) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed opening file" }))).into_response();
+    };
+    if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed seeking file" }))).into_response();
+    }
 
     let safe_name = meta.filename.replace(['"', '\r', '\n'], "_");
-    Response::builder()
-        .status(StatusCode::OK)
+    let tx = state.tx_to_ui.clone();
+    let ctx = state.ctx.clone();
+    let db = state.db.clone();
+    let tr_id = meta.id.clone();
+    let tr_name = meta.filename.clone();
+    let started_at = std::time::Instant::now();
+    let last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
+    let stream = futures_util::stream::unfold(
+        (Some(file), send_len, start, 0u64, last_emit, false),
+        move |(file_opt, remaining, base_offset, sent_in_req, mut last_tick, mut done_emitted)| {
+            let tx = tx.clone();
+            let ctx = ctx.clone();
+            let db = db.clone();
+            let tr_id = tr_id.clone();
+            let tr_name = tr_name.clone();
+            async move {
+                let mut f = file_opt?;
+                if remaining == 0 {
+                    if !done_emitted && base_offset + sent_in_req >= total_len {
+                        let _ = db.update_transfer_status(&tr_id, "Downloaded by phone", 1.0);
+                        db.log_audit("file_sent", &tr_name);
+                        let _ = tx.send(ServerEvent::FileDownloadedByPhone {
+                            id: tr_id,
+                            filename: tr_name,
+                        });
+                        ctx.request_repaint();
+                    }
+                    return None;
+                }
+                let to_read = (remaining as usize).min(STREAM_BUF_BYTES);
+                let read_res = tokio::task::spawn_blocking(move || {
+                    let mut buf = vec![0u8; to_read];
+                    let res = f.read(&mut buf);
+                    (f, buf, res)
+                })
+                .await;
+                let Ok((f, mut buf, res)) = read_res else {
+                    return None;
+                };
+                match res {
+                    Ok(0) => None,
+                    Ok(n) => {
+                        buf.truncate(n);
+                        let new_rem = remaining - n as u64;
+                        let new_sent = sent_in_req + n as u64;
+                        let overall_done = base_offset + new_sent;
+                        if last_tick.elapsed() >= std::time::Duration::from_millis(200) || new_rem == 0 {
+                            last_tick = std::time::Instant::now();
+                            let elapsed = started_at.elapsed().as_secs_f64().max(0.05);
+                            let speed = (new_sent as f64 / elapsed) as u64;
+                            let status = if overall_done >= total_len {
+                                "Downloaded by phone".to_string()
+                            } else {
+                                "Sending to phone…".to_string()
+                            };
+                            let _ = tx.send(ServerEvent::TransferProgress {
+                                id: tr_id.clone(),
+                                filename: tr_name.clone(),
+                                total_bytes: total_len,
+                                bytes_done: overall_done,
+                                speed_bps: speed,
+                                outgoing: true,
+                                status,
+                            });
+                            if overall_done >= total_len && !done_emitted {
+                                done_emitted = true;
+                                let _ = db.update_transfer_status(&tr_id, "Downloaded by phone", 1.0);
+                                db.log_audit("file_sent", &tr_name);
+                                let _ = tx.send(ServerEvent::FileDownloadedByPhone {
+                                    id: tr_id,
+                                    filename: tr_name,
+                                });
+                            }
+                            ctx.request_repaint();
+                        }
+                        Some((
+                            Ok::<Vec<u8>, std::io::Error>(buf),
+                            (Some(f), new_rem, base_offset, new_sent, last_tick, done_emitted),
+                        ))
+                    }
+                    Err(e) => Some((Err(e), (None, 0, base_offset, sent_in_req, last_tick, done_emitted))),
+                }
+            }
+        },
+    );
+
+    let mut builder = Response::builder()
+        .status(if is_partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
         .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, send_len.to_string())
         .header(
             header::CONTENT_DISPOSITION,
             format!("attachment; filename=\"{safe_name}\""),
         )
-        .header("X-File-SHA256", meta.sha256)
-        .body(Body::from(bytes))
+        .header("X-File-SHA256", meta.sha256);
+    if is_partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total_len}"),
+        );
+    }
+    builder
+        .body(Body::from_stream(stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn api_resumable_init(
+    State(state): State<SharedServer>,
+    Json(req): Json<UploadInitRequest>,
+) -> impl IntoResponse {
+    if req.total_bytes > MAX_RESUMABLE_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({ "error": "File exceeds 16 GiB safety limit" })),
+        );
+    }
+    let base_only = PathBuf::from(&req.filename)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "upload.bin".into());
+    let safe_name = base_only.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let transfer_id = req
+        .transfer_id
+        .as_deref()
+        .and_then(sanitize_transfer_id)
+        .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+
+    let root = state
+        .download_dir
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
+    let pdir = partial_dir(&root);
+    if let Err(e) = std::fs::create_dir_all(&pdir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Cannot create staging dir: {e}") })),
+        );
+    }
+    let meta_path = pdir.join(format!("{transfer_id}.json"));
+    let part_path = pdir.join(format!("{transfer_id}.part"));
+
+    let expected_sha = req
+        .sha256
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let meta = ResumableUploadMeta {
+        transfer_id: transfer_id.clone(),
+        filename: safe_name.clone(),
+        total_bytes: req.total_bytes,
+        expected_sha256: expected_sha,
+        created_ms: Local::now().timestamp_millis(),
+    };
+    if let Ok(existing_raw) = std::fs::read_to_string(&meta_path)
+        && let Ok(existing) = serde_json::from_str::<ResumableUploadMeta>(&existing_raw)
+        && (existing.total_bytes != req.total_bytes || existing.filename != safe_name)
+    {
+        let _ = std::fs::remove_file(&part_path);
+    }
+    let Ok(meta_json) = serde_json::to_string(&meta) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed serializing upload metadata" })),
+        );
+    };
+    if let Err(e) = std::fs::write(&meta_path, meta_json) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Failed writing upload metadata: {e}") })),
+        );
+    }
+    let offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0).min(req.total_bytes);
+    let _ = state.tx_to_ui.send(ServerEvent::TransferProgress {
+        id: transfer_id.clone(),
+        filename: safe_name,
+        total_bytes: req.total_bytes,
+        bytes_done: offset,
+        speed_bps: 0,
+        outgoing: false,
+        status: if offset > 0 { "Resuming upload…".into() } else { "Receiving…".into() },
+    });
+    state.ctx.request_repaint();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "transfer_id": transfer_id,
+            "offset": offset,
+            "chunk_size": CHUNK_SIZE_BYTES,
+            "total_bytes": req.total_bytes,
+        })),
+    )
+}
+
+async fn api_resumable_status(
+    State(state): State<SharedServer>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let Some(tid) = sanitize_transfer_id(&id) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
+    };
+    let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
+    let pdir = partial_dir(&root);
+    let meta_path = pdir.join(format!("{tid}.json"));
+    let part_path = pdir.join(format!("{tid}.part"));
+    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+    };
+    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt transfer metadata" })));
+    };
+    let offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "transfer_id": tid,
+            "filename": meta.filename,
+            "offset": offset,
+            "total_bytes": meta.total_bytes,
+            "chunk_size": CHUNK_SIZE_BYTES,
+        })),
+    )
+}
+
+async fn api_resumable_chunk(
+    State(state): State<SharedServer>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let Some(tid) = sanitize_transfer_id(&id) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
+    };
+    let Some(offset) = q.get("offset").and_then(|s| s.parse::<u64>().ok()) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Missing offset query parameter" })));
+    };
+    let speed_hint = q.get("speed_bps").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let chunk_sha_hdr = headers
+        .get("x-chunk-sha256")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 64);
+
+    if let Some(ref want) = chunk_sha_hdr {
+        let got = sha256_hex(&body);
+        if !constant_time_eq_str(&got, want) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "error": "Chunk SHA-256 mismatch — retry chunk" })),
+            );
+        }
+    }
+
+    let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
+    let pdir = partial_dir(&root);
+    let meta_path = pdir.join(format!("{tid}.json"));
+    let part_path = pdir.join(format!("{tid}.part"));
+    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not initialized" })));
+    };
+    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt transfer metadata" })));
+    };
+
+    let write_res = tokio::task::spawn_blocking(move || -> Result<(u64, bool), (StatusCode, String)> {
+        use std::io::Write;
+        let cur_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        if offset < cur_len {
+            // Already received this offset (safe idempotent retry).
+            return Ok((cur_len, false));
+        }
+        if offset > cur_len {
+            return Err((StatusCode::CONFLICT, format!("{cur_len}")));
+        }
+        if cur_len.saturating_add(body.len() as u64) > meta.total_bytes {
+            return Err((StatusCode::BAD_REQUEST, "Chunk exceeds declared total_bytes".into()));
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part_path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Open partial failed: {e}")))?;
+        f.write_all(&body)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Write chunk failed: {e}")))?;
+        f.flush()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Flush chunk failed: {e}")))?;
+        Ok((cur_len + body.len() as u64, true))
+    })
+    .await;
+
+    match write_res {
+        Ok(Ok((new_offset, _))) => {
+            let _ = state.tx_to_ui.send(ServerEvent::TransferProgress {
+                id: tid.clone(),
+                filename: meta.filename,
+                total_bytes: meta.total_bytes,
+                bytes_done: new_offset,
+                speed_bps: speed_hint,
+                outgoing: false,
+                status: "Receiving…".into(),
+            });
+            state.ctx.request_repaint();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "transfer_id": tid,
+                    "offset": new_offset,
+                    "total_bytes": meta.total_bytes,
+                    "complete": new_offset >= meta.total_bytes,
+                })),
+            )
+        }
+        Ok(Err((StatusCode::CONFLICT, cur_s))) => {
+            let cur_off: u64 = cur_s.parse().unwrap_or(0);
+            (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "Offset mismatch — resume from server offset",
+                    "offset": cur_off,
+                })),
+            )
+        }
+        Ok(Err((code, msg))) => (code, Json(serde_json::json!({ "error": msg }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Chunk task failed: {e}") })),
+        ),
+    }
+}
+
+async fn api_resumable_complete(
+    State(state): State<SharedServer>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let Some(tid) = sanitize_transfer_id(&id) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
+    };
+    let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
+    let pdir = partial_dir(&root);
+    let meta_path = pdir.join(format!("{tid}.json"));
+    let part_path = pdir.join(format!("{tid}.part"));
+    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+    };
+    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt metadata" })));
+    };
+    let actual_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    if actual_len != meta.total_bytes {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "Upload incomplete",
+                "offset": actual_len,
+                "total_bytes": meta.total_bytes,
+            })),
+        );
+    }
+
+    let part_clone = part_path.clone();
+    let hash_res = tokio::task::spawn_blocking(move || sha256_file_streaming(&part_clone)).await;
+    let Ok(Ok(actual_sha)) = hash_res else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed computing final SHA-256" })),
+        );
+    };
+    if let Some(ref want_sha) = meta.expected_sha256
+        && !constant_time_eq_str(&actual_sha, want_sha)
+    {
+        let _ = std::fs::remove_file(&part_path);
+        let _ = std::fs::remove_file(&meta_path);
+        let _ = state.tx_to_ui.send(ServerEvent::TransferCanceled { id: tid });
+        state.ctx.request_repaint();
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "Final SHA-256 mismatch — discarded file" })),
+        );
+    }
+
+    let _ = std::fs::create_dir_all(&root);
+    let dest = crate::ui::dialogs::pick_unique_dest(&root, &meta.filename);
+    let final_name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| meta.filename.clone());
+    if std::fs::rename(&part_path, &dest).is_err() {
+        if let Err(e) = std::fs::copy(&part_path, &dest) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed moving final file: {e}") })),
+            );
+        }
+        let _ = std::fs::remove_file(&part_path);
+    }
+    let _ = std::fs::remove_file(&meta_path);
+
+    let ext = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp");
+    state.db.log_audit("file_received_resumable", &format!("{final_name} ({actual_len} B)"));
+    let _ = state.tx_to_ui.send(ServerEvent::FileReceived {
+        transfer_id: Some(tid.clone()),
+        filename: final_name.clone(),
+        size_bytes: actual_len,
+        saved_path: dest.to_string_lossy().to_string(),
+        sha256: actual_sha.clone(),
+        is_image,
+    });
+    state.ctx.request_repaint();
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "transfer_id": tid,
+            "filename": final_name,
+            "bytes": actual_len,
+            "sha256": actual_sha,
+            "verified": true,
+        })),
+    )
+}
+
+async fn api_resumable_cancel(
+    State(state): State<SharedServer>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let Some(tid) = sanitize_transfer_id(&id) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
+    };
+    let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
+    let pdir = partial_dir(&root);
+    let _ = std::fs::remove_file(pdir.join(format!("{tid}.part")));
+    let _ = std::fs::remove_file(pdir.join(format!("{tid}.json")));
+    let _ = state.tx_to_ui.send(ServerEvent::TransferCanceled { id: tid.clone() });
+    state.ctx.request_repaint();
+    (StatusCode::OK, Json(serde_json::json!({ "canceled": true, "transfer_id": tid })))
 }
 
 async fn api_upload(
@@ -854,6 +1798,7 @@ async fn api_upload(
                 let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp");
                 state.db.log_audit("file_received", &format!("{final_name} ({} bytes)", bytes.len()));
                 let _ = state.tx_to_ui.send(ServerEvent::FileReceived {
+                    transfer_id: None,
                     filename: final_name.clone(),
                     size_bytes: bytes.len() as u64,
                     saved_path: dest.to_string_lossy().to_string(),
@@ -877,6 +1822,183 @@ async fn api_upload(
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({ "error": "No file uploaded" })),
     )
+}
+
+async fn ws_screen_handler(
+    ws: WebSocketUpgrade,
+    Query(q): Query<HashMap<String, String>>,
+    State(state): State<SharedServer>,
+) -> impl IntoResponse {
+    let request_id = q.get("request_id").cloned().unwrap_or_default();
+    ws.max_message_size(8 * 1024 * 1024)
+        .max_frame_size(8 * 1024 * 1024)
+        .on_upgrade(move |socket| handle_screen_ws(socket, state, request_id))
+}
+
+async fn handle_screen_ws(mut socket: WebSocket, state: SharedServer, request_id: String) {
+    use std::sync::atomic::Ordering;
+
+    let Some(sink) = state.cast_sink.clone() else {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    };
+
+    let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+    let accepted_session = sink
+        .coordinator
+        .lock()
+        .ok()
+        .and_then(|mut c| c.try_accept_ws(&request_id, cancel_tx));
+
+    let Some(session_id) = accepted_session else {
+        // Late, canceled, duplicate, or unsolicited cast connection: reject silently without
+        // emitting a "Screen cast live" toast or overwriting current UI state!
+        let _ = socket
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1000,
+                reason: "cast_canceled".into(),
+            })))
+            .await;
+        let _ = state.tx_to_ui.send(ServerEvent::ScreenCastStatus {
+            kind: CastEventKind::IgnoredLate,
+            request_id,
+            detail: "Ignored late screen cast connection for canceled/inactive request".into(),
+        });
+        return;
+    };
+
+    sink.active.store(true, Ordering::SeqCst);
+    if let Ok(mut b) = sink.backend.lock() {
+        *b = "Cast".into();
+    }
+    let _ = state.tx_to_ui.send(ServerEvent::ScreenCastStatus {
+        kind: CastEventKind::Live,
+        request_id: request_id.clone(),
+        detail: "Live wireless screen cast connected".into(),
+    });
+    state.ctx.request_repaint_of(sink.viewport_id);
+    state.ctx.request_repaint();
+
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut frames_in_win = 0u32;
+    let mut win_start = std::time::Instant::now();
+
+    loop {
+        tokio::select! {
+            _ = &mut cancel_rx => {
+                let _ = socket.send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 1000,
+                    reason: "cast_canceled".into(),
+                }))).await;
+                break;
+            }
+            maybe = socket.recv() => {
+                let Some(Ok(msg)) = maybe else {
+                    break;
+                };
+                match msg {
+                    Message::Binary(bin) => {
+                        let is_paused = sink
+                            .coordinator
+                            .lock()
+                            .map(|c| c.state.is_paused())
+                            .unwrap_or(false);
+                        if is_paused {
+                            if let Ok(mut f) = sink.fps.lock() {
+                                *f = 0.0;
+                            }
+                            frames_in_win = 0;
+                            win_start = std::time::Instant::now();
+                            continue;
+                        }
+                        if busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+                            continue;
+                        }
+                        let Some((phone_w, phone_h, jpeg_slice)) = parse_rlsc_packet(&bin) else {
+                            busy.store(false, Ordering::Release);
+                            continue;
+                        };
+                        let jpeg_owned = jpeg_slice.to_vec();
+                        let busy_c = busy.clone();
+                        let sink_c = sink.clone();
+                        let ctx_c = state.ctx.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let still_live = sink_c
+                                .coordinator
+                                .lock()
+                                .map(|c| matches!(c.state, CastState::Live { session_id: s, .. } if s == session_id))
+                                .unwrap_or(false);
+                            if still_live
+                                && let Ok(img) = image::load_from_memory_with_format(&jpeg_owned, image::ImageFormat::Jpeg)
+                            {
+                                let rgba = img.to_rgba8();
+                                let (pw, ph) = rgba.dimensions();
+                                if let Ok(mut slot) = sink_c.frame.lock() {
+                                    *slot = Some(crate::adb::PhoneScreenFrame {
+                                        phone_w,
+                                        phone_h,
+                                        preview_w: pw,
+                                        preview_h: ph,
+                                        rgba: rgba.into_raw(),
+                                    });
+                                }
+                                sink_c.seq.fetch_add(1, Ordering::Release);
+                                ctx_c.request_repaint_of(sink_c.viewport_id);
+                            }
+                            busy_c.store(false, Ordering::Release);
+                        });
+                        frames_in_win += 1;
+                        let elapsed = win_start.elapsed().as_secs_f32();
+                        if elapsed >= 0.75 {
+                            let cur_fps = frames_in_win as f32 / elapsed;
+                            if let Ok(mut f) = sink.fps.lock() {
+                                *f = cur_fps;
+                            }
+                            frames_in_win = 0;
+                            win_start = std::time::Instant::now();
+                        }
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let closed_ev = sink
+        .coordinator
+        .lock()
+        .ok()
+        .and_then(|mut c| c.on_ws_closed(session_id));
+
+    let still_active = sink
+        .coordinator
+        .lock()
+        .map(|c| c.state.is_active_session())
+        .unwrap_or(false);
+    if !still_active {
+        sink.active.store(false, Ordering::SeqCst);
+        if let Ok(mut f) = sink.fps.lock() {
+            *f = 0.0;
+        }
+        if let Ok(mut b) = sink.backend.lock() {
+            *b = "Cast required".into();
+        }
+        if let Ok(mut slot) = sink.frame.lock() {
+            *slot = None;
+        }
+        sink.seq.fetch_add(1, Ordering::Release);
+    }
+
+    if let Some((kind, req_id, detail)) = closed_ev {
+        let _ = state.tx_to_ui.send(ServerEvent::ScreenCastStatus {
+            kind,
+            request_id: req_id,
+            detail,
+        });
+    }
+    state.ctx.request_repaint_of(sink.viewport_id);
+    state.ctx.request_repaint();
 }
 
 async fn ws_handler(
@@ -1138,6 +2260,37 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                             reason,
                         });
                     }
+                    "cast_status" => {
+                        let req_id = v.get("request_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                        let reason = v.get("reason").and_then(|x| x.as_str()).unwrap_or("");
+                        if let Some(ref sink) = state.cast_sink {
+                            let ev = sink
+                                .coordinator
+                                .lock()
+                                .ok()
+                                .and_then(|mut c| c.on_phone_cast_status(&req_id, status, reason));
+                            if let Some((kind, detail)) = ev {
+                                if !matches!(kind, CastEventKind::IgnoredLate) {
+                                    sink.active.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    if let Ok(mut f) = sink.fps.lock() {
+                                        *f = 0.0;
+                                    }
+                                    if let Ok(mut slot) = sink.frame.lock() {
+                                        *slot = None;
+                                    }
+                                    sink.seq.fetch_add(1, std::sync::atomic::Ordering::Release);
+                                }
+                                let _ = state.tx_to_ui.send(ServerEvent::ScreenCastStatus {
+                                    kind,
+                                    request_id: req_id,
+                                    detail,
+                                });
+                                state.ctx.request_repaint_of(sink.viewport_id);
+                                state.ctx.request_repaint();
+                            }
+                        }
+                    }
                     "browser_url" => {
                         let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("Shared link").to_string();
                         let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -1156,12 +2309,18 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                         let source_app = v.get("source_app").and_then(|x| x.as_str()).unwrap_or("Media").to_string();
                         let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("Playing").to_string();
                         let artist = v.get("artist").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let position_ms = v.get("position_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let duration_ms = v.get("duration_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let playback_speed = v.get("speed").and_then(|x| x.as_f64()).unwrap_or(if playing { 1.0 } else { 0.0 }) as f32;
                         let _ = state.tx_to_ui.send(ServerEvent::AudioUpdate {
                             active,
                             playing,
                             source_app,
                             title,
                             artist,
+                            position_ms,
+                            duration_ms,
+                            playback_speed,
                         });
                     }
                     _ => {}
@@ -1205,6 +2364,7 @@ mod tests {
             ctx: egui::Context::default(),
             bound_port: Arc::new(Mutex::new(37842)),
             active_ws: Arc::new(Mutex::new(HashMap::new())),
+            cast_sink: None,
         };
         (build_router(shared), db, tmp_db, rx)
     }
@@ -1366,6 +2526,7 @@ mod tests {
             ctx: egui::Context::default(),
             bound_port: Arc::new(Mutex::new(37842)),
             active_ws: Arc::new(Mutex::new(HashMap::new())),
+            cast_sink: None,
         };
 
         let g1 = WsConnGuard::acquire(&shared, "dev-1".into());
@@ -1380,6 +2541,339 @@ mod tests {
 
         drop(g2);
         assert!(matches!(rx.try_recv().unwrap(), ServerEvent::WsConnectionChanged { connected: false, .. }));
+
+        drop(db);
+        cleanup_db(&tmp_db);
+    }
+
+    #[test]
+    fn sanitize_transfer_id_and_parse_range() {
+        assert_eq!(sanitize_transfer_id("tr_abc12345").as_deref(), Some("tr_abc12345"));
+        assert_eq!(sanitize_transfer_id("../evil1234"), None);
+        assert_eq!(sanitize_transfer_id("short"), None);
+        assert_eq!(parse_http_range("bytes=0-99", 500), Ok(Some((0, 99))));
+        assert_eq!(parse_http_range("bytes=100-", 500), Ok(Some((100, 499))));
+        assert_eq!(parse_http_range("bytes=-50", 500), Ok(Some((450, 499))));
+        assert_eq!(parse_http_range("bytes=500-", 500), Err(()));
+        assert_eq!(parse_http_range("bytes=200-100", 500), Err(()));
+    }
+
+    #[tokio::test]
+    async fn resumable_upload_resume_sha256_and_range_download() {
+        use axum::body::to_bytes;
+        let (app, db, tmp_db, _rx) = test_router("123456", "tok123");
+        let dev_tok = "resumable-test-tok";
+        let mut dev = crate::state::AppData::with_sample_data().devices.remove(0);
+        dev.id = "dev-r".into();
+        db.save_device(&dev, Some(dev_tok)).unwrap();
+
+        // Override download dir? test_router uses temp_dir; use unique filename so parallel tests never collide.
+        let fname = format!("rl_resume_{}.bin", Uuid::new_v4().simple());
+        let data = b"Hello chunked resumable RustLink transfer payload! 0123456789ABCDEF".to_vec();
+        let full_sha = sha256_hex(&data);
+        let split = 25usize;
+        let part1 = &data[..split];
+        let part2 = &data[split..];
+
+        // 1. Init
+        let init_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/transfers/upload/init")
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "filename": fname,
+                            "total_bytes": data.len(),
+                            "sha256": full_sha,
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), StatusCode::OK);
+        let init_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(init_resp.into_body(), 4096).await.unwrap()).unwrap();
+        let tid = init_json["transfer_id"].as_str().unwrap().to_string();
+        assert_eq!(init_json["offset"], 0);
+
+        // 2. Upload chunk 1 with X-Chunk-SHA256
+        let c1_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset=0"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .header("x-chunk-sha256", sha256_hex(part1))
+                    .body(Body::from(part1.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(c1_resp.status(), StatusCode::OK);
+
+        // 3. Gap offset must fail with 409 returning current offset
+        let gap_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset=40"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::from(part2.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gap_resp.status(), StatusCode::CONFLICT);
+
+        // 4. Resume chunk 2 at exact server offset
+        let c2_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset={split}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::from(part2.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(c2_resp.status(), StatusCode::OK);
+
+        // 5. Complete & verify SHA-256
+        let done_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/complete"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done_resp.status(), StatusCode::OK);
+        let done_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(done_resp.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(done_json["sha256"].as_str(), Some(full_sha.as_str()));
+
+        // Clean up delivered file & stage as outgoing to test HTTP Range 206 download
+        let delivered = std::env::temp_dir().join(done_json["filename"].as_str().unwrap());
+        let tr_item = crate::state::FileTransferItem {
+            id: tid.clone(),
+            filename: fname.clone(),
+            size_bytes: data.len() as u64,
+            outgoing: true,
+            progress: 1.0,
+            status: "Ready".into(),
+            timestamp: Local::now(),
+            saved_path: Some(delivered.to_string_lossy().to_string()),
+            sha256: Some(full_sha.clone()),
+            bytes_done: 0,
+            speed_bps: 0,
+        };
+        db.save_transfer(&tr_item, Some(&full_sha)).unwrap();
+
+        let range_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/files/{tid}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .header(header::RANGE, format!("bytes={split}-"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let range_bytes = to_bytes(range_resp.into_body(), 4096).await.unwrap();
+        assert_eq!(&range_bytes[..], part2);
+
+        let _ = std::fs::remove_file(&delivered);
+        let _ = std::fs::remove_dir_all(partial_dir(&std::env::temp_dir()));
+        drop(db);
+        cleanup_db(&tmp_db);
+    }
+
+    #[test]
+    fn parses_rlsc_screen_cast_packet() {
+        let mut pkt = b"RLSC".to_vec();
+        pkt.extend_from_slice(&1240u16.to_be_bytes());
+        pkt.extend_from_slice(&2772u16.to_be_bytes());
+        pkt.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
+        let (w, h, jpg) = parse_rlsc_packet(&pkt).expect("valid RLSC packet");
+        assert_eq!((w, h), (1240, 2772));
+        assert_eq!(jpg, &[0xFF, 0xD8, 0xFF, 0xE0]);
+        assert!(parse_rlsc_packet(b"BAD!12345678").is_none());
+        assert!(parse_rlsc_packet(b"RLSC\x00\x00\x01\x00\xFF\xD8\xFF\xE0").is_none());
+    }
+
+    #[test]
+    fn cast_coordinator_cancels_pending_and_ignores_late_ws() {
+        let mut c = CastCoordinator::default();
+        assert_eq!(c.state, CastState::Stopped);
+
+        // Request 1 started while window open, then canceled by closing window BEFORE WS connects
+        assert_eq!(c.begin_request("req-1".into()), None);
+        assert!(c.state.is_requesting());
+        assert!(c.window_open);
+
+        c.window_open = false;
+        assert_eq!(c.cancel_active("Window closed"), Some("req-1".into()));
+        assert_eq!(c.state, CastState::Stopped);
+        assert!(c.is_canceled("req-1"));
+
+        // Delayed WS for req-1 arrives after close -> MUST be rejected
+        let (tx_late, _rx_late) = tokio::sync::oneshot::channel();
+        assert!(c.try_accept_ws("req-1", tx_late).is_none());
+        assert_eq!(c.state, CastState::Stopped);
+
+        // Even if user reopens window and starts req-2, a late req-1 WS is still rejected
+        assert_eq!(c.begin_request("req-2".into()), None);
+        let (tx_stale, _rx_stale) = tokio::sync::oneshot::channel();
+        assert!(c.try_accept_ws("req-1", tx_stale).is_none());
+        assert_eq!(c.state.request_id(), Some("req-2"));
+
+        // Valid req-2 WS connects -> Live
+        let (tx2, mut rx2) = tokio::sync::oneshot::channel();
+        let s2 = c.try_accept_ws("req-2", tx2).expect("req-2 should be accepted");
+        assert!(c.state.is_live());
+
+        // Pause / resume works cleanly
+        assert_eq!(c.toggle_pause(), Some(true));
+        assert!(c.state.is_paused());
+        assert_eq!(c.toggle_pause(), Some(false));
+        assert!(c.state.is_live());
+
+        // Explicit Stop cancels socket via oneshot and clears state
+        assert_eq!(c.cancel_active("Stopped by user"), Some("req-2".into()));
+        assert!(rx2.try_recv().is_ok());
+        assert_eq!(c.state, CastState::Stopped);
+
+        // Old socket teardown after stop does NOT turn Stopped into Error
+        assert!(c.on_ws_closed(s2).is_none());
+        assert_eq!(c.state, CastState::Stopped);
+    }
+
+    #[test]
+    fn cast_coordinator_handles_timeout_denial_and_disconnect() {
+        let mut c = CastCoordinator::default();
+
+        // Phone denies permission
+        c.begin_request("req-deny".into());
+        let res = c.on_phone_cast_status("req-deny", "denied", "User tapped Cancel");
+        assert_eq!(res, Some((CastEventKind::Denied, "User tapped Cancel".into())));
+        assert!(matches!(c.state, CastState::Error { .. }));
+
+        // Stale denial for old ID ignored while req-new is active
+        c.begin_request("req-new".into());
+        assert!(c.on_phone_cast_status("req-deny", "error", "stale").is_none());
+        assert_eq!(c.state.request_id(), Some("req-new"));
+
+        // Timeout expires pending request
+        let exp = c.check_timeout(std::time::Duration::from_secs(0));
+        assert!(exp.is_some());
+        assert_eq!(exp.unwrap().0, "req-new");
+        assert!(c.is_canceled("req-new"));
+        assert!(matches!(c.state, CastState::Error { .. }));
+
+        // Main WSS disconnect while live transitions cleanly to Error and cancels socket
+        c.begin_request("req-live".into());
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let _sid = c.try_accept_ws("req-live", tx).unwrap();
+        let drop_ev = c.on_phone_disconnected();
+        assert!(drop_ev.is_some());
+        assert!(rx.try_recv().is_ok());
+        assert!(matches!(c.state, CastState::Error { .. }));
+    }
+
+    #[tokio::test]
+    async fn call_state_and_cast_status_dispatch_safely_with_synthetic_data() {
+        let tmp_db = std::env::temp_dir().join(format!("rustlink_srv_evt_{}.db", Uuid::new_v4().simple()));
+        let vault = Arc::new(Vault::from_raw_key([9u8; 32]));
+        let db = EncryptedDb::open(&tmp_db, vault).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (cmd_tx, _) = broadcast::channel(8);
+        let coord = Arc::new(Mutex::new(CastCoordinator::default()));
+        coord.lock().unwrap().begin_request("req-test".into());
+        let sink = ScreenCastSink {
+            frame: Arc::new(Mutex::new(None)),
+            seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            fps: Arc::new(Mutex::new(0.0)),
+            backend: Arc::new(Mutex::new("Requesting".into())),
+            active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            coordinator: coord.clone(),
+            viewport_id: egui::ViewportId::ROOT,
+        };
+        let shared = SharedServer {
+            expected_pin: Arc::new(Mutex::new("123456".into())),
+            expected_token: Arc::new(Mutex::new("tok".into())),
+            pin_expires_at: Arc::new(Mutex::new(Local::now() + Duration::seconds(300))),
+            failed_pairs: Arc::new(Mutex::new(HashMap::new())),
+            cert_fingerprint: Arc::new(Mutex::new("AA:BB".into())),
+            cert_fingerprint_hex: Arc::new(Mutex::new("aabb".into())),
+            host_endpoints: Arc::new(Mutex::new(HostEndpoints { endpoints: vec![], bt_mac: None })),
+            download_dir: Arc::new(Mutex::new(std::env::temp_dir())),
+            photo_previews_dir: std::env::temp_dir().join("rl_previews_evt"),
+            db: db.clone(),
+            tx_to_ui: tx,
+            cmd_tx,
+            ctx: egui::Context::default(),
+            bound_port: Arc::new(Mutex::new(0)),
+            active_ws: Arc::new(Mutex::new(HashMap::new())),
+            cast_sink: Some(sink),
+        };
+
+        // Synthetic call_state (555-0199 is RFC reserved fake number)
+        handle_ws_text_message(
+            r#"{"type":"call_state","state":"dialing","number":"555-0199","reason":""}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::CallStateUpdate { state, number, .. } => {
+                assert_eq!(state, "dialing");
+                assert_eq!(number, "555-0199");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Denied cast_status transitions coordinator & emits Denied event
+        handle_ws_text_message(
+            r#"{"type":"cast_status","request_id":"req-test","status":"denied","reason":"Permission denied"}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::ScreenCastStatus { kind, request_id, detail } => {
+                assert_eq!(kind, CastEventKind::Denied);
+                assert_eq!(request_id, "req-test");
+                assert_eq!(detail, "Permission denied");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert!(matches!(coord.lock().unwrap().state, CastState::Error { .. }));
+
+        // Verify Dial / StartScreenCast / StopScreenCast serialize exact expected JSON schema
+        let j_dial = serde_json::to_value(DesktopCommand::Dial { number: "555-0199".into() }).unwrap();
+        assert_eq!(j_dial["type"], "dial");
+        assert_eq!(j_dial["number"], "555-0199");
+        let j_start = serde_json::to_value(DesktopCommand::StartScreenCast { request_id: "abc".into() }).unwrap();
+        assert_eq!(j_start["type"], "start_screen_cast");
+        assert_eq!(j_start["request_id"], "abc");
+        let j_stop = serde_json::to_value(DesktopCommand::StopScreenCast { request_id: Some("abc".into()) }).unwrap();
+        assert_eq!(j_stop["type"], "stop_screen_cast");
+        assert_eq!(j_stop["request_id"], "abc");
 
         drop(db);
         cleanup_db(&tmp_db);

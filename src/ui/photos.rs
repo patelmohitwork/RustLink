@@ -279,20 +279,21 @@ pub fn render_photos(
                     ui.label(mono(&data.photos[idx].filename, 13.0, p.text_primary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if ui.button(icon_text(icons::DELETE, 14.0, p.danger, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Delete").clicked() {
+                        let del_btn = crate::theme::labeled_toolbar_btn(ui, icons::DELETE, "Delete", false, has_icons, p, "Delete photo");
+                        if del_btn {
                             if settings.photos_allow_delete {
                                 st.confirm_delete_id = Some(data.photos[idx].id.clone());
                             } else {
                                 toast = Some(("Deletion disabled".into(), "Enable 'Allow deleting photos' in Settings → Photos.".into()));
                             }
                         }
-                        if ui.button(icon_text(icons::UPLOAD, 14.0, p.accent, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Send to phone").clicked() {
+                        if crate::theme::labeled_toolbar_btn(ui, icons::UPLOAD, "Send", false, has_icons, p, "Send photo to phone") {
                             if let Some(src) = &data.photos[idx].local_path {
                                 actions.send_to_phone_paths.push(PathBuf::from(src));
                                 toast = Some(("Queued for phone".into(), data.photos[idx].filename.clone()));
                             }
                         }
-                        if ui.button(icon_text(icons::SAVE, 14.0, p.text_primary, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Save as…").clicked() {
+                        if crate::theme::labeled_toolbar_btn(ui, icons::SAVE, "Save", false, has_icons, p, "Save copy to PC…") {
                             let ph = &data.photos[idx];
                             if let Some(src) = &ph.local_path {
                                 if let Some(dest) = rfd::FileDialog::new().set_file_name(&ph.filename).save_file() {
@@ -302,7 +303,7 @@ pub fn render_photos(
                                 }
                             }
                         }
-                        if ui.button(icon_text(icons::COPY, 14.0, p.text_primary, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Copy image to clipboard").clicked() {
+                        if crate::theme::icon_square_btn(ui, icons::COPY, 34.0, false, has_icons, p, "Copy image to clipboard") {
                             if copy_image_to_clipboard(&data.photos[idx]) {
                                 toast = Some(("Copied image".into(), data.photos[idx].filename.clone()));
                             } else {
@@ -310,20 +311,20 @@ pub fn render_photos(
                                 toast = Some(("Copied filename".into(), data.photos[idx].filename.clone()));
                             }
                         }
-                        if ui.button(icon_text(icons::ROTATE, 14.0, p.text_primary, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Rotate 90°").clicked() {
+                        if crate::theme::icon_square_btn(ui, icons::ROTATE, 34.0, false, has_icons, p, "Rotate 90° clockwise") {
                             data.photos[idx].rotation_deg = (data.photos[idx].rotation_deg + 90) % 360;
                             actions.upsert_photo_ids.push(data.photos[idx].id.clone());
                             st.full_tex = None;
                         }
-                        if ui.button(icon_text(icons::ZOOM_IN, 14.0, p.text_primary, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Zoom in").clicked() {
+                        if crate::theme::icon_square_btn(ui, icons::ZOOM_IN, 34.0, false, has_icons, p, "Zoom in") {
                             st.zoom = (st.zoom + 0.2).min(2.5);
                         }
-                        if ui.button(icon_text(icons::ZOOM_OUT, 14.0, p.text_primary, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Zoom out").clicked() {
+                        if crate::theme::icon_square_btn(ui, icons::ZOOM_OUT, 34.0, false, has_icons, p, "Zoom out") {
                             st.zoom = (st.zoom - 0.2).max(0.5);
                         }
                         let fav_icon = if data.photos[idx].favorite { icons::STAR_FILL } else { icons::STAR };
-                        let fav_col = if data.photos[idx].favorite { p.warning } else { p.text_primary };
-                        if ui.button(icon_text(fav_icon, 14.0, fav_col, has_icons)).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Favorite").clicked() {
+                        let fav_lbl = if data.photos[idx].favorite { "Unfavorite" } else { "Favorite" };
+                        if crate::theme::labeled_toolbar_btn(ui, fav_icon, fav_lbl, data.photos[idx].favorite, has_icons, p, "Toggle favorite") {
                             data.photos[idx].favorite = !data.photos[idx].favorite;
                             actions.upsert_photo_ids.push(data.photos[idx].id.clone());
                         }
@@ -476,6 +477,7 @@ pub fn render_photos(
         ui.horizontal(|ui| {
             ui.set_min_height(CONTROL_H);
             ui.label(heading("Photos", 24.0, p.text_primary));
+            let show_drop_hint = ui.available_width() >= 900.0;
             ui.add_space(14.0);
             segmented_pill(
                 ui,
@@ -487,8 +489,10 @@ pub fn render_photos(
                 ],
                 p,
             );
-            ui.add_space(10.0);
-            ui.label(RichText::new("Drag & drop images here to import & send").size(11.5).color(p.text_muted));
+            if show_drop_hint {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Drag & drop images here to import & send").size(12.0).color(p.text_muted));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if secondary_button(ui, format!("{}  Import photo", if has_icons { icons::ADD } else { "+" }), p).clicked() {
@@ -549,10 +553,19 @@ pub fn render_photos(
             let empty_rect = ui.available_rect_before_wrap();
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
-                ui.label(icon_text(icons::PHOTO, 36.0, p.text_muted, has_icons));
-                ui.add_space(6.0);
-                ui.label(semibold("No photos yet", 15.0, p.text_primary));
-                ui.label(RichText::new("Drop image files anywhere in this area or click Import photo.").color(p.text_secondary));
+                ui.label(icon_text(icons::PHOTO, 38.0, p.text_muted, has_icons));
+                ui.add_space(8.0);
+                if !data.photos.is_empty() {
+                    ui.label(semibold("No matching photos", 15.5, p.text_primary));
+                    ui.label(RichText::new("Switch back to All to see your entire gallery.").size(13.0).color(p.text_secondary));
+                    ui.add_space(10.0);
+                    if secondary_button(ui, "Show all photos", p).clicked() {
+                        st.filter = PhotoFilter::All;
+                    }
+                } else {
+                    ui.label(semibold("No photos synced yet", 15.5, p.text_primary));
+                    ui.label(RichText::new("Grant Photos & Media permission on your phone and click Sync, or drop images here.").size(13.0).color(p.text_secondary));
+                }
             });
             draw_drop_overlay_if_hovered(ui, empty_rect, p);
             return;

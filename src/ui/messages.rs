@@ -3,7 +3,7 @@ use crate::server::DesktopCommand;
 use crate::settings::AppSettings;
 use crate::state::{relative_time, AppData, ChatMessage, MessageThread};
 use crate::theme::{
-    avatar_circle, badge_pill, contact_avatar_colors, heading, icon_square_btn, initials_for,
+    avatar_circle, badge_pill, contact_avatar_colors, heading, initials_for,
     mono, primary_button, search_input, semibold, Palette,
 };
 use chrono::Local;
@@ -121,9 +121,9 @@ pub fn render_messages(
                 .inner_margin(egui::Margin::symmetric(16, 16))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(heading("Messages", 21.0, p.text_primary));
+                        ui.label(heading("Messages", 22.0, p.text_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_square_btn(ui, icons::ADD, 30.0, false, has_icons, p, "New message") {
+                            if crate::theme::labeled_toolbar_btn(ui, icons::ADD, "New", st.show_new_chat, has_icons, p, "Start a new message") {
                                 st.show_new_chat = !st.show_new_chat;
                             }
                         });
@@ -205,9 +205,9 @@ pub fn render_messages(
                                             ui.vertical(|ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                                    ui.label(semibold(&th.title, 13.0, p.text_primary));
+                                                    ui.label(semibold(&th.title, 14.0, p.text_primary));
                                                     if th.birthday_today && settings.messages_birthday_badges {
-                                                        ui.label(semibold("BDAY", 9.0, p.warning));
+                                                        ui.label(semibold("BDAY", 10.5, p.warning));
                                                     }
                                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                         if let Some(last) = th.messages.last() {
@@ -216,7 +216,7 @@ pub fn render_messages(
                                                             } else {
                                                                 relative_time(last.timestamp)
                                                             };
-                                                            ui.label(mono(t_lbl, 10.5, p.text_muted));
+                                                            ui.label(mono(t_lbl, 11.5, p.text_muted));
                                                         }
                                                     });
                                                 });
@@ -237,7 +237,7 @@ pub fn render_messages(
                                                             }
                                                         })
                                                         .unwrap_or_else(|| "No messages yet".into());
-                                                    ui.label(RichText::new(preview).size(12.0).color(p.text_secondary));
+                                                    ui.label(RichText::new(preview).size(12.5).color(p.text_secondary));
                                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                                         if th.unread_count > 0 {
                                                             badge_pill(ui, th.unread_count, p);
@@ -320,8 +320,16 @@ pub fn render_messages(
         ui.allocate_ui_with_layout(egui::vec2(chat_w, total_h), Layout::top_down(Align::LEFT), |ui| {
             let Some(sel_id) = st.selected_thread_id.clone() else {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(120.0);
-                    ui.label(RichText::new("Select a conversation").color(p.text_secondary));
+                    ui.add_space(100.0);
+                    ui.label(icon_text(icons::MESSAGE, 36.0, p.text_muted, has_icons));
+                    ui.add_space(8.0);
+                    if data.threads.is_empty() {
+                        ui.label(heading("No messages synced yet", 20.0, p.text_primary));
+                        ui.label(RichText::new("Grant SMS permission on your phone, then click Sync in the top bar.").size(13.5).color(p.text_secondary));
+                    } else {
+                        ui.label(heading("Select a conversation", 20.0, p.text_primary));
+                        ui.label(RichText::new("Choose a thread on the left to read and reply.").size(13.5).color(p.text_secondary));
+                    }
                 });
                 return;
             };
@@ -349,10 +357,12 @@ pub fn render_messages(
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if icon_square_btn(ui, icons::INFO, 32.0, st.show_info_panel, has_icons, p, "Conversation info") {
+                            if crate::theme::labeled_toolbar_btn(ui, icons::INFO, "Info", st.show_info_panel, has_icons, p, "Toggle conversation info panel") {
                                 st.show_info_panel = !st.show_info_panel;
                             }
-                            if !is_group && icon_square_btn(ui, icons::PHONE, 32.0, false, has_icons, p, "Call contact") {
+                            if !is_group
+                                && crate::theme::labeled_toolbar_btn(ui, icons::PHONE, "Call", false, has_icons, p, &format!("Call {}", header_title))
+                            {
                                 actions.start_call = Some((header_title.clone(), header_num.clone()));
                             }
                         });
@@ -395,15 +405,15 @@ pub fn render_messages(
                                                 if is_group && !msg.from_me {
                                                     ui.label(semibold(&msg.sender, 11.0, p.accent));
                                                 }
-                                                ui.add(egui::Label::new(RichText::new(&msg.body).size(13.5).color(fg)).selectable(true));
+                                                ui.add(egui::Label::new(RichText::new(&msg.body).size(14.0).color(fg)).selectable(true));
                                                 if let Some(att) = &msg.attachment_name {
                                                     ui.add_space(3.0);
-                                                    ui.label(RichText::new(format!("{} {att}", icons::ATTACH)).size(11.5).color(fg));
+                                                    ui.label(RichText::new(format!("{} {att}", icons::ATTACH)).size(12.0).color(fg));
                                                 }
                                             });
                                         });
                                     ui.add_space(2.0);
-                                    ui.label(mono(msg.timestamp.format("%H:%M").to_string(), 10.5, p.text_muted));
+                                    ui.label(mono(msg.timestamp.format("%H:%M").to_string(), 11.5, p.text_muted));
                                 });
                                 ui.add_space(12.0);
                             }
@@ -479,6 +489,7 @@ pub fn render_messages(
                                     (icons::EMOJI, "Insert emoji", false, st.show_emoji_picker),
                                 ] {
                                     let (r, resp) = ui.allocate_exact_size(egui::vec2(icon_sz, icon_sz), egui::Sense::click());
+                                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
                                     if active || resp.hovered() {
                                         let bg = if active { p.accent_soft } else { p.bg_card_hover };
                                         ui.painter().rect_filled(r, CornerRadius::same(8), bg);

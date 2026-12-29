@@ -837,16 +837,24 @@ class RustLinkSyncService : Service() {
                 }
             }
             "audio_control" -> {
-                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                val keyCode = when (obj.optString("action")) {
-                    "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
-                    "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
-                    "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
-                    "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
-                    else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                val action = obj.optString("action")
+                if (action == "seek" && obj.has("position_ms")) {
+                    RustLinkNotificationListener.seekMedia(positionMs = obj.optLong("position_ms"), deltaMs = null)
+                } else if (action == "seek_rel" && obj.has("delta_ms")) {
+                    RustLinkNotificationListener.seekMedia(positionMs = null, deltaMs = obj.optLong("delta_ms"))
+                } else {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val keyCode = when (action) {
+                        "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+                        "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                        "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                        "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    }
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                    mainHandler.postDelayed({ RustLinkNotificationListener.refreshNowPlayingNow() }, 250L)
                 }
-                am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-                am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
             }
             "launch_app" -> {
                 if (settings.appStreaming) {
@@ -926,20 +934,238 @@ class RustLinkSyncService : Service() {
             "end_call" -> {
                 endRealCall()
             }
+            "start_screen_cast" -> {
+                val requestId = obj.optString("request_id")
+                if (ScreenCastService.isCasting) {
+                    return
+                }
+                val nowMs = System.currentTimeMillis()
+                if (activeCastRequestId == requestId && requestId.isNotEmpty()) {
+                    return
+                }
+                if (requestId.isEmpty() && nowMs - lastCastPromptMs < 2500L) {
+                    return
+                }
+                lastCastPromptMs = nowMs
+                activeCastRequestId = requestId
+                if (requestId.isNotEmpty()) {
+                    canceledCastIds.remove(requestId)
+                }
+                // Cancel any older pending notification so the user only sees the current request
+                getSystemService(NotificationManager::class.java)
+                    ?.cancel(work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.NOTIF_ID_CAST_PROMPT)
+                val intent = Intent(this, work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity::class.java)
+                    .putExtra(work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.EXTRA_REQUEST_ID, requestId)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                postActionNotification(
+                    id = work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.NOTIF_ID_CAST_PROMPT,
+                    title = "Allow screen cast to PC?",
+                    body = "Tap to approve high-FPS encrypted mirroring in RustLink",
+                    intent = intent
+                )
+                if (requestId.isNotEmpty()) {
+                    reportCastStatus(requestId, "waiting", "Notification sent to phone — tap to approve.")
+                }
+            }
+            "stop_screen_cast" -> {
+                val reqId = obj.optString("request_id")
+                val targetCancel = reqId.ifEmpty { activeCastRequestId }
+                if (targetCancel.isNotEmpty()) {
+                    markCastRequestCanceled(targetCancel)
+                }
+                if (targetCancel.isEmpty() || targetCancel == activeCastRequestId) {
+                    activeCastRequestId = ""
+                }
+                getSystemService(NotificationManager::class.java)
+                    ?.cancel(work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.NOTIF_ID_CAST_PROMPT)
+                sendBroadcast(
+                    Intent(work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.ACTION_CANCEL_PROMPT)
+                        .setPackage(packageName)
+                        .putExtra(work.mohitpatel.rustlink.ui.ScreenCastPermissionActivity.EXTRA_REQUEST_ID, reqId)
+                )
+                if (ScreenCastService.isCasting && (reqId.isEmpty() || reqId == ScreenCastService.activeRequestId)) {
+                    ScreenCastService.stop(this)
+                }
+            }
+            "remote_input" -> {
+                val ok = RustLinkAccessibilityService.dispatchRemoteInput(
+                    kind = obj.optString("kind"),
+                    x = if (obj.has("x")) obj.optInt("x") else null,
+                    y = if (obj.has("y")) obj.optInt("y") else null,
+                    x2 = if (obj.has("x2")) obj.optInt("x2") else null,
+                    y2 = if (obj.has("y2")) obj.optInt("y2") else null,
+                    durationMs = if (obj.has("duration_ms")) obj.optInt("duration_ms") else null,
+                    keycode = if (obj.has("keycode")) obj.optInt("keycode") else null,
+                    text = if (obj.has("text")) obj.optString("text") else null
+                )
+                if (!ok && !accessibilityHintShown) {
+                    accessibilityHintShown = true
+                    postActionNotification(
+                        id = 2306,
+                        title = "Enable Remote Touch Control",
+                        body = "Tap to enable RustLink Remote Control in Accessibility for wireless touch",
+                        intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
         }
     }
 
+    @Volatile
+    private var accessibilityHintShown = false
+    @Volatile
+    private var lastCastPromptMs = 0L
+
     private val activeDownloads = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pausedIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val canceledIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val savedUploadParams = java.util.concurrent.ConcurrentHashMap<String, Triple<Uri, String, TransferKind>>()
+    private val savedDownloadEntries = java.util.concurrent.ConcurrentHashMap<String, PcFileEntry>()
+
+    private fun startResumableUploadInternal(uri: Uri, displayName: String, kind: TransferKind, existingId: String? = null): Boolean {
+        val pc = activePc ?: return false
+        val ip = activeIp ?: return false
+        val id = existingId ?: java.util.UUID.randomUUID().toString().replace("-", "")
+        pausedIds.remove(id)
+        canceledIds.remove(id)
+        savedUploadParams[id] = Triple(uri, displayName, kind)
+        updateActiveTransfer(
+            work.mohitpatel.rustlink.net.ActiveTransferState(
+                id = id,
+                filename = displayName,
+                totalBytes = 0L,
+                bytesDone = 0L,
+                speedBps = 0L,
+                outgoing = true,
+                paused = false,
+                status = "Starting…"
+            )
+        )
+        scope.launch {
+            val store = (application as RustLinkApp).store
+            val res = RustLinkClient.uploadUriResumable(
+                pc = pc,
+                activeIp = ip,
+                resolver = contentResolver,
+                uri = uri,
+                displayName = displayName,
+                transferId = id,
+                isPaused = { pausedIds.contains(id) },
+                isCanceled = { canceledIds.contains(id) },
+                onProgress = { done, total, speed ->
+                    val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    updateActiveTransfer(
+                        work.mohitpatel.rustlink.net.ActiveTransferState(
+                            id = id,
+                            filename = displayName,
+                            totalBytes = total,
+                            bytesDone = done,
+                            speedBps = speed,
+                            outgoing = true,
+                            paused = false,
+                            status = "$pct%"
+                        )
+                    )
+                }
+            )
+            res.onSuccess { up ->
+                savedUploadParams.remove(id)
+                removeActiveTransfer(id)
+                store.addTransfer(
+                    TransferRecord(
+                        id = id,
+                        filename = up.filename,
+                        sizeBytes = up.bytes,
+                        outgoing = true,
+                        kind = kind,
+                        sha256 = up.sha256,
+                        status = "Sent to PC",
+                        timestampMs = System.currentTimeMillis(),
+                        verified = true
+                    )
+                )
+                _transfersTick.update { it + 1 }
+                postActivityNotification(
+                    context = this@RustLinkSyncService,
+                    id = 2206,
+                    title = "Sent to PC",
+                    body = "${up.filename} • ${AppUtils.formatBytes(up.bytes)} (SHA-256 verified)",
+                    iconRes = R.drawable.ic_check
+                )
+            }.onFailure { err ->
+                when (err) {
+                    is work.mohitpatel.rustlink.net.TransferPausedException -> {
+                        markActiveTransferPaused(id, true)
+                    }
+                    is work.mohitpatel.rustlink.net.TransferCanceledException -> {
+                        savedUploadParams.remove(id)
+                        removeActiveTransfer(id)
+                    }
+                    else -> {
+                        markActiveTransferPaused(id, true, "Error — tap Resume")
+                        postActivityNotification(
+                            context = this@RustLinkSyncService,
+                            id = 2206,
+                            title = "Upload paused",
+                            body = "$displayName • ${err.message ?: "connection interrupted"}",
+                            iconRes = R.drawable.ic_file
+                        )
+                    }
+                }
+            }
+        }
+        return true
+    }
 
     private fun downloadFromPc(pc: PairedPc, ip: String, entry: PcFileEntry) {
         if (!activeDownloads.add(entry.id)) return
+        pausedIds.remove(entry.id)
+        canceledIds.remove(entry.id)
+        savedDownloadEntries[entry.id] = entry
+        updateActiveTransfer(
+            work.mohitpatel.rustlink.net.ActiveTransferState(
+                id = entry.id,
+                filename = entry.filename,
+                totalBytes = entry.sizeBytes,
+                bytesDone = 0L,
+                speedBps = 0L,
+                outgoing = false,
+                paused = false,
+                status = "Downloading…"
+            )
+        )
         scope.launch {
             try {
                 val store = (application as RustLinkApp).store
                 val ext = entry.filename.substringAfterLast('.', "").lowercase()
                 val kind = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")) TransferKind.PHOTO else TransferKind.FILE
-                RustLinkClient.downloadFile(this@RustLinkSyncService, pc, ip, entry)
+                RustLinkClient.downloadFileResumable(
+                    context = this@RustLinkSyncService,
+                    pc = pc,
+                    activeIp = ip,
+                    entry = entry,
+                    isPaused = { pausedIds.contains(entry.id) },
+                    isCanceled = { canceledIds.contains(entry.id) },
+                    onProgress = { done, total, speed ->
+                        val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                        updateActiveTransfer(
+                            work.mohitpatel.rustlink.net.ActiveTransferState(
+                                id = entry.id,
+                                filename = entry.filename,
+                                totalBytes = total,
+                                bytesDone = done,
+                                speedBps = speed,
+                                outgoing = false,
+                                paused = false,
+                                status = "$pct%"
+                            )
+                        )
+                    }
+                )
                     .onSuccess { res ->
+                        savedDownloadEntries.remove(entry.id)
+                        removeActiveTransfer(entry.id)
                         store.addTransfer(
                             TransferRecord(
                                 id = entry.id,
@@ -964,25 +1190,43 @@ class RustLinkSyncService : Service() {
                         )
                     }
                     .onFailure { err ->
-                        store.addTransfer(
-                            TransferRecord(
-                                id = entry.id,
-                                filename = entry.filename,
-                                sizeBytes = entry.sizeBytes,
-                                outgoing = false,
-                                kind = kind,
-                                sha256 = entry.sha256,
-                                status = "Download failed: ${err.message ?: "unknown error"}",
-                                timestampMs = System.currentTimeMillis(),
-                                verified = false
-                            )
-                        )
-                        _transfersTick.update { it + 1 }
+                        when (err) {
+                            is work.mohitpatel.rustlink.net.TransferPausedException -> {
+                                markActiveTransferPaused(entry.id, true)
+                            }
+                            is work.mohitpatel.rustlink.net.TransferCanceledException -> {
+                                savedDownloadEntries.remove(entry.id)
+                                removeActiveTransfer(entry.id)
+                            }
+                            else -> {
+                                markActiveTransferPaused(entry.id, true, "Paused — tap Resume")
+                            }
+                        }
                     }
             } finally {
                 activeDownloads.remove(entry.id)
             }
         }
+    }
+
+    private fun updateActiveTransfer(item: work.mohitpatel.rustlink.net.ActiveTransferState) {
+        _activeTransfers.update { list ->
+            val idx = list.indexOfFirst { it.id == item.id }
+            if (idx >= 0) list.toMutableList().apply { set(idx, item) }
+            else listOf(item) + list
+        }
+    }
+
+    private fun markActiveTransferPaused(id: String, paused: Boolean, label: String = "Paused") {
+        _activeTransfers.update { list ->
+            list.map {
+                if (it.id == id) it.copy(paused = paused, speedBps = 0L, status = label) else it
+            }
+        }
+    }
+
+    private fun removeActiveTransfer(id: String) {
+        _activeTransfers.update { list -> list.filterNot { it.id == id } }
     }
 
     private fun syncPendingPcFiles(pc: PairedPc, ip: String) {
@@ -1165,6 +1409,46 @@ class RustLinkSyncService : Service() {
         private val _transfersTick = MutableStateFlow(0)
         val transfersTick: StateFlow<Int> = _transfersTick.asStateFlow()
 
+        private val _activeTransfers = MutableStateFlow<List<work.mohitpatel.rustlink.net.ActiveTransferState>>(emptyList())
+        val activeTransfers: StateFlow<List<work.mohitpatel.rustlink.net.ActiveTransferState>> = _activeTransfers.asStateFlow()
+
+        fun startResumableUpload(uri: Uri, displayName: String, kind: TransferKind): Boolean =
+            instance?.startResumableUploadInternal(uri, displayName, kind) ?: false
+
+        fun pauseTransfer(id: String) {
+            instance?.pausedIds?.add(id)
+        }
+
+        fun resumeTransfer(id: String) {
+            val svc = instance ?: return
+            val pc = svc.activePc ?: return
+            val ip = svc.activeIp ?: return
+            svc.pausedIds.remove(id)
+            svc.savedUploadParams[id]?.let { (uri, name, kind) ->
+                svc.startResumableUploadInternal(uri, name, kind, existingId = id)
+                return
+            }
+            svc.savedDownloadEntries[id]?.let { entry ->
+                svc.downloadFromPc(pc, ip, entry)
+            }
+        }
+
+        fun cancelTransfer(id: String) {
+            val svc = instance ?: return
+            svc.canceledIds.add(id)
+            svc.pausedIds.remove(id)
+            svc.savedUploadParams.remove(id)
+            svc.savedDownloadEntries.remove(id)
+            svc.removeActiveTransfer(id)
+            val pc = svc.activePc
+            val ip = svc.activeIp
+            if (pc != null && ip != null) {
+                svc.scope.launch {
+                    RustLinkClient.cancelResumableUpload(pc, ip, id)
+                }
+            }
+        }
+
         fun start(context: Context, reconnect: Boolean = false) {
             val intent = Intent(context, RustLinkSyncService::class.java).apply {
                 if (reconnect) action = ACTION_RECONNECT
@@ -1184,8 +1468,50 @@ class RustLinkSyncService : Service() {
 
         fun currentTarget(): Pair<PairedPc, String>? = instance?.getCurrentTarget()
 
+        private val canceledCastIds: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
+        @Volatile
+        private var activeCastRequestId: String = ""
+
+        fun markCastRequestCanceled(requestId: String) {
+            if (requestId.isEmpty()) return
+            synchronized(canceledCastIds) {
+                canceledCastIds.add(requestId)
+                while (canceledCastIds.size > 64) {
+                    val it = canceledCastIds.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    } else break
+                }
+            }
+        }
+
+        fun isCastRequestCanceled(requestId: String): Boolean =
+            requestId.isNotEmpty() && canceledCastIds.contains(requestId)
+
+        fun reportCastStatus(requestId: String, status: String, reason: String) {
+            if (requestId.isEmpty()) return
+            instance?.sendJson(
+                JSONObject()
+                    .put("type", "cast_status")
+                    .put("request_id", requestId)
+                    .put("status", status)
+                    .put("reason", reason)
+            )
+        }
+
         fun notifyTransfersUpdated() {
             _transfersTick.update { it + 1 }
+        }
+
+        fun updateNowPlaying(title: String, sub: String, playing: Boolean) {
+            _state.update {
+                it.copy(
+                    nowPlayingTitle = title,
+                    nowPlayingSub = sub,
+                    nowPlayingPlaying = playing
+                )
+            }
         }
 
         fun markClipboardKnown(text: String) {

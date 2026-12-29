@@ -197,8 +197,9 @@ fn stream_dimensions(phone_w: u32, phone_h: u32) -> (u32, u32, u32, u32) {
 }
 
 /// Live H.264 stream handle (`adb exec-out screenrecord --output-format=h264` -> `ffmpeg` RGBA pipe)
-/// delivering 30-60 fps motion updates with an instant initial `screencap` frame and automatic
-/// `screencap` fallback if `ffmpeg` is not installed.
+/// delivering 30-60 fps motion updates. Never falls back to PNG `screencap` polling — if H.264
+/// screenrecord or ffmpeg is unavailable (e.g. ColorOS 16+), sets backend to `"Cast required"` so
+/// the UI directs the user to wireless MediaProjection casting.
 pub struct LiveScreenStream {
     stop: Arc<AtomicBool>,
     children: Arc<Mutex<Vec<Child>>>,
@@ -221,31 +222,23 @@ impl LiveScreenStream {
         let stop_c = stop.clone();
         let children_c = children.clone();
         std::thread::spawn(move || {
-            // Grab one fast initial frame so the window shows the phone immediately while H.264 warms up.
-            if let Ok(first) = capture_screen_fast(&adb_path, &serial) {
-                if stop_c.load(Ordering::Relaxed) {
-                    return;
+            let set_cast_required = || {
+                if let Ok(mut b) = backend_out.lock() {
+                    *b = "Cast required".into();
                 }
-                if let Ok(mut slot) = latest_frame.lock() {
-                    *slot = Some(first);
+                if let Ok(mut f) = fps_out.lock() {
+                    *f = 0.0;
                 }
-                frame_seq.fetch_add(1, Ordering::Release);
                 ctx.request_repaint_of(viewport_id);
-            }
+            };
 
             let Some(ffmpeg_path) = find_ffmpeg() else {
-                if let Ok(mut b) = backend_out.lock() {
-                    *b = "PNG".into();
-                }
-                run_screencap_loop(&adb_path, &serial, &stop_c, &latest_frame, &frame_seq, &fps_out, &ctx, viewport_id);
+                set_cast_required();
                 return;
             };
 
             if should_skip_screenrecord(&adb_path, &serial) {
-                if let Ok(mut b) = backend_out.lock() {
-                    *b = "PNG".into();
-                }
-                run_screencap_loop(&adb_path, &serial, &stop_c, &latest_frame, &frame_seq, &fps_out, &ctx, viewport_id);
+                set_cast_required();
                 return;
             }
 
@@ -352,10 +345,7 @@ impl LiveScreenStream {
                         if let Ok(mut set) = broken_h264_set().lock() {
                             set.insert(serial.clone());
                         }
-                        if let Ok(mut b) = backend_out.lock() {
-                            *b = "PNG".into();
-                        }
-                        run_screencap_loop(&adb_path, &serial, &stop_c, &latest_frame, &frame_seq, &fps_out, &ctx, viewport_id);
+                        set_cast_required();
                         return;
                     }
                     continue;
@@ -408,6 +398,9 @@ impl LiveScreenStream {
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }
+            if !stop_c.load(Ordering::Relaxed) {
+                set_cast_required();
+            }
         });
 
         Self { stop, children }
@@ -430,36 +423,6 @@ fn kill_children(children: &Arc<Mutex<Vec<Child>>>) {
         for mut ch in vec.drain(..) {
             let _ = ch.kill();
             let _ = ch.wait();
-        }
-    }
-}
-
-fn run_screencap_loop(
-    adb_path: &str,
-    serial: &str,
-    stop: &Arc<AtomicBool>,
-    latest_frame: &Arc<Mutex<Option<PhoneScreenFrame>>>,
-    frame_seq: &Arc<AtomicU64>,
-    fps_out: &Arc<Mutex<f32>>,
-    ctx: &egui::Context,
-    viewport_id: egui::ViewportId,
-) {
-    let mut last = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
-        if let Ok(frame) = capture_screen_fast(adb_path, serial) {
-            let now = Instant::now();
-            let dt = now.duration_since(last).as_secs_f32();
-            last = now;
-            if dt > 0.01 && let Ok(mut f) = fps_out.lock() {
-                *f = 1.0 / dt;
-            }
-            if let Ok(mut slot) = latest_frame.lock() {
-                *slot = Some(frame);
-            }
-            frame_seq.fetch_add(1, Ordering::Release);
-            ctx.request_repaint_of(viewport_id);
-        } else {
-            std::thread::sleep(Duration::from_millis(300));
         }
     }
 }

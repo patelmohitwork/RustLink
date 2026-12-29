@@ -49,9 +49,9 @@ impl Palette {
             bg_card_active: Color32::from_rgb(39, 39, 47), // #27272F
             bg_input: Color32::from_rgb(16, 16, 20),       // #101014
             border: Color32::from_rgb(39, 39, 47),         // #27272F
-            text_primary: Color32::from_rgb(244, 244, 245),   // #F4F4F5
-            text_secondary: Color32::from_rgb(161, 161, 170), // #A1A1AA
-            text_muted: Color32::from_rgb(113, 113, 122),     // #71717A
+            text_primary: Color32::from_rgb(244, 244, 246),   // #F4F4F6 (>16:1 on obsidian)
+            text_secondary: Color32::from_rgb(186, 188, 198), // #BABCC6 (~9.5:1 on cards)
+            text_muted: Color32::from_rgb(148, 150, 162),     // #9496A2 (~5.9:1 on cards — WCAG AA)
             accent: Color32::from_rgb(172, 199, 255),         // #ACC7FF
             accent_hover: Color32::from_rgb(196, 216, 255),
             accent_soft: Color32::from_rgba_unmultiplied(172, 199, 255, 34),
@@ -80,9 +80,9 @@ impl Palette {
             bg_card_active: Color32::from_rgb(224, 226, 236), // #E0E2EC
             bg_input: Color32::from_rgb(255, 255, 255),
             border: Color32::from_rgb(193, 198, 214),         // #C1C6D6
-            text_primary: Color32::from_rgb(24, 28, 35),      // #181C23
-            text_secondary: Color32::from_rgb(65, 71, 84),    // #414754
-            text_muted: Color32::from_rgb(114, 119, 133),     // #727785
+            text_primary: Color32::from_rgb(20, 24, 32),      // #141820
+            text_secondary: Color32::from_rgb(56, 62, 76),    // #383E4C
+            text_muted: Color32::from_rgb(84, 90, 106),       // #545A6A (~5.6:1 on cards — WCAG AA)
             accent: Color32::from_rgb(0, 89, 186),            // #0059BA
             accent_hover: Color32::from_rgb(13, 113, 230),    // #0D71E6
             accent_soft: Color32::from_rgba_unmultiplied(0, 89, 186, 24),
@@ -190,6 +190,56 @@ pub fn install_fonts(ctx: &egui::Context) -> bool {
         has_fluent_icons = true;
     }
 
+    // Add Windows full-color emoji (COLR/CPAL via epaint `color_fonts`), symbol, and Indic script
+    // fallbacks (Hindi/Gujarati/Tamil/etc. via Nirmala.ttc) RIGHT AFTER each family's primary font
+    // (and BEFORE egui's bundled monochrome NotoEmoji-Regular!) so notifications, chats, contacts,
+    // and titles render original full-color emoji and mobile scripts instead of tofu boxes (□),
+    // while keeping Fluent UI icons intact in `icons`.
+    let mut emoji_fallbacks: Vec<String> = Vec::new();
+    for (name, path) in [
+        ("segoe_emoji", r"C:\Windows\Fonts\seguiemj.ttf"),
+        ("segoe_symbol", r"C:\Windows\Fonts\seguisym.ttf"),
+        ("windows_nirmala", r"C:\Windows\Fonts\Nirmala.ttc"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
+            emoji_fallbacks.push(name.into());
+        }
+    }
+    for fam in [
+        FontFamily::Proportional,
+        FontFamily::Name("semibold".into()),
+        FontFamily::Name("heading".into()),
+        FontFamily::Monospace,
+    ] {
+        let entry = fonts.families.entry(fam).or_default();
+        let insert_at = entry.len().min(1);
+        for (i, fb) in emoji_fallbacks.iter().enumerate() {
+            if !entry.iter().any(|x| x == fb) {
+                entry.insert((insert_at + i).min(entry.len()), fb.clone());
+            }
+        }
+    }
+
+    // Keep egui's remaining bundled fallback fonts (e.g. NotoEmoji for missing codepoints) at the
+    // tail of semibold/heading too, without duplicating entries.
+    let prop_tail: Vec<String> = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n != "instrument_reg" && n != "segoe_icons" && n != "segoe_mdl2")
+        .collect();
+    for fam in [FontFamily::Name("semibold".into()), FontFamily::Name("heading".into())] {
+        let entry = fonts.families.entry(fam).or_default();
+        for fb in &prop_tail {
+            if !entry.iter().any(|x| x == fb) {
+                entry.push(fb.clone());
+            }
+        }
+    }
+
     ctx.set_fonts(fonts);
     has_fluent_icons
 }
@@ -239,6 +289,11 @@ pub fn apply_palette(ctx: &egui::Context, p: Palette) {
     ctx.set_visuals(visuals);
     ctx.global_style_mut(|s| {
         s.interaction.selectable_labels = false;
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::new(13.0, FontFamily::Name("semibold".into())));
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::new(22.0, FontFamily::Name("heading".into())));
     });
 }
 
@@ -265,24 +320,76 @@ pub fn modal_frame(p: Palette) -> egui::Frame {
 }
 
 /// Uniform height for single-row toolbar controls (buttons, search inputs, sort dropdowns).
-pub const CONTROL_H: f32 = 32.0;
+pub const CONTROL_H: f32 = 34.0;
 
 pub fn primary_button(ui: &mut egui::Ui, label: impl Into<String>, p: Palette) -> egui::Response {
-    let btn = egui::Button::new(semibold(label, 12.5, p.text_on_accent))
+    let text: String = label.into();
+    let btn = egui::Button::new(semibold(text.clone(), 13.0, p.text_on_accent))
         .fill(p.accent)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(8))
         .min_size(egui::vec2(0.0, CONTROL_H));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
+    resp
 }
 
 pub fn secondary_button(ui: &mut egui::Ui, label: impl Into<String>, p: Palette) -> egui::Response {
-    let btn = egui::Button::new(semibold(label, 12.5, p.text_primary))
+    let text: String = label.into();
+    let btn = egui::Button::new(semibold(text.clone(), 13.0, p.text_primary))
         .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(8))
         .min_size(egui::vec2(0.0, CONTROL_H));
-    ui.add(btn)
+    let resp = ui.add(btn);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
+    resp
+}
+
+pub fn labeled_toolbar_btn(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    active: bool,
+    has_icons: bool,
+    p: Palette,
+    tooltip: &str,
+) -> bool {
+    let icon_txt = if has_icons { format!("{glyph}  {label}") } else { label.to_string() };
+    let bg = if active { p.accent } else { p.bg_card };
+    let fg = if active { p.text_on_accent } else { p.text_primary };
+    let border = if active { Stroke::NONE } else { Stroke::new(1.0, p.border) };
+    let resp = ui.add(
+        egui::Button::new(semibold(icon_txt, 12.5, fg))
+            .fill(bg)
+            .stroke(border)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(0.0, CONTROL_H)),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
+pub fn status_pill(ui: &mut egui::Ui, label: &str, color: Color32) {
+    let font = FontId::new(11.5, FontFamily::Name("semibold".into()));
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let w = galley.size().x + 22.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(12),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 30),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().circle_filled(egui::pos2(rect.left() + 9.0, rect.center().y), 3.5, color);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 16.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
 }
 
 pub fn icon_square_btn(
@@ -295,6 +402,7 @@ pub fn icon_square_btn(
     tooltip: &str,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     let bg = if active {
         if resp.hovered() { p.accent_hover } else { p.accent }
     } else if resp.hovered() {
@@ -302,14 +410,14 @@ pub fn icon_square_btn(
     } else {
         p.bg_surface
     };
-    let fg = if active { p.text_on_accent } else { p.text_secondary };
+    let fg = if active { p.text_on_accent } else { p.text_primary };
     let border = if active { Stroke::NONE } else { Stroke::new(1.0, p.border) };
     ui.painter().rect(rect, CornerRadius::same(8), bg, border, egui::StrokeKind::Inside);
     let txt = if has_icons { glyph.to_string() } else { "?".into() };
     let font = if has_icons {
-        FontId::new(14.0, FontFamily::Name("icons".into()))
+        FontId::new(14.5, FontFamily::Name("icons".into()))
     } else {
-        FontId::proportional(12.0)
+        FontId::proportional(13.0)
     };
     let galley = ui.painter().layout_no_wrap(txt, font, fg);
     ui.painter().galley(rect.center() - galley.size() * 0.5, galley, fg);
@@ -380,10 +488,10 @@ pub fn badge_pill(ui: &mut egui::Ui, count: u32, p: Palette) {
         return;
     }
     let text = if count > 99 { "99+".to_string() } else { count.to_string() };
-    let font = FontId::new(10.5, FontFamily::Name("semibold".into()));
+    let font = FontId::new(11.5, FontFamily::Name("semibold".into()));
     let galley = ui.painter().layout_no_wrap(text, font, p.text_on_accent);
-    let w = (galley.size().x + 9.0).max(18.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 18.0), egui::Sense::hover());
+    let w = (galley.size().x + 10.0).max(20.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 19.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(9), p.accent);
     ui.painter().galley(
         rect.center() - galley.size() * 0.5,
@@ -397,15 +505,15 @@ pub fn muted_badge_pill(ui: &mut egui::Ui, count: u32, p: Palette) {
         return;
     }
     let text = if count > 99 { "99+".to_string() } else { count.to_string() };
-    let font = FontId::new(10.5, FontFamily::Name("semibold".into()));
-    let galley = ui.painter().layout_no_wrap(text, font, p.text_secondary);
-    let w = (galley.size().x + 9.0).max(18.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 18.0), egui::Sense::hover());
+    let font = FontId::new(11.5, FontFamily::Name("semibold".into()));
+    let galley = ui.painter().layout_no_wrap(text, font, p.text_primary);
+    let w = (galley.size().x + 10.0).max(20.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 19.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(9), p.bg_card_active);
     ui.painter().galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        p.text_secondary,
+        p.text_primary,
     );
 }
 
@@ -479,11 +587,11 @@ pub fn sort_combo<T: Copy + PartialEq>(
         s.visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
         egui::ComboBox::from_id_salt(id_salt)
-            .selected_text(semibold(label_of(*current), 12.5, p.text_primary))
+            .selected_text(semibold(label_of(*current), 13.0, p.text_primary))
             .width(width)
             .show_ui(ui, |ui| {
                 for &opt in options {
-                    ui.selectable_value(current, opt, semibold(label_of(opt), 12.5, p.text_primary));
+                    ui.selectable_value(current, opt, semibold(label_of(opt), 13.0, p.text_primary));
                 }
             });
     });
@@ -559,7 +667,7 @@ pub fn segmented_pill<T: Copy + PartialEq>(
     let gap = 6.0;
     let pad_x = 12.0;
     let btn_h = CONTROL_H;
-    let font = FontId::new(12.0, FontFamily::Name("semibold".into()));
+    let font = FontId::new(12.5, FontFamily::Name("semibold".into()));
 
     let widths: Vec<f32> = items
         .iter()

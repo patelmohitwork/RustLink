@@ -474,6 +474,8 @@ impl EncryptedDb {
                     timestamp: parse_dt(&ts_s),
                     saved_path: r.get(7)?,
                     sha256: r.get(8)?,
+                    bytes_done: r.get::<_, i64>(2)? as u64,
+                    speed_bps: 0,
                 })
             }) {
                 for tr in rows.flatten() {
@@ -1215,6 +1217,8 @@ mod tests {
             timestamp: Local::now(),
             saved_path: Some("C:\\tmp\\keep.txt".into()),
             sha256: None,
+            bytes_done: 12,
+            speed_bps: 0,
         };
         db.save_transfer(&tr, None).unwrap();
 
