@@ -10,9 +10,11 @@ pub static NvOptimusEnablement: u32 = 0;
 pub static AmdPowerXpressRequestHighPerformance: u32 = 0;
 
 mod adb;
+mod backup;
 mod bt_discovery;
 mod crypto;
 mod db;
+mod guest_share;
 mod icons;
 mod network;
 mod platform;

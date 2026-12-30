@@ -189,9 +189,88 @@ impl EncryptedDb {
                 recent INTEGER NOT NULL,
                 accent TEXT NOT NULL,
                 glyph TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS camera_backups (
+                sha256 TEXT PRIMARY KEY,
+                media_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                saved_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                backed_up_at TEXT NOT NULL
             );",
         )
         .map_err(|e| format!("Failed creating schema: {e}"))?;
+        Ok(())
+    }
+
+    pub fn has_camera_backup(&self, sha256: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let saved: Option<String> = conn
+            .query_row(
+                "SELECT saved_path FROM camera_backups WHERE sha256 = ?1",
+                params![sha256],
+                |r| r.get(0),
+            )
+            .ok();
+        saved.is_some_and(|p| Path::new(&p).exists())
+    }
+
+    pub fn record_camera_backup(
+        &self,
+        sha256: &str,
+        media_id: &str,
+        filename: &str,
+        saved_path: &str,
+        size_bytes: u64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO camera_backups(sha256, media_id, filename, saved_path, size_bytes, backed_up_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                sha256,
+                media_id,
+                filename,
+                saved_path,
+                size_bytes as i64,
+                Local::now().to_rfc3339()
+            ],
+        )
+        .map_err(|e| format!("camera_backups insert failed: {e}"))?;
+        Ok(())
+    }
+
+    pub fn camera_backup_count(&self) -> usize {
+        self.conn
+            .lock()
+            .ok()
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM camera_backups", [], |r| r.get::<_, i64>(0)).ok())
+            .unwrap_or(0) as usize
+    }
+
+    pub fn apply_backup_bundle(&self, bundle: &crate::backup::BackupBundle) -> Result<(), String> {
+        for c in &bundle.contacts {
+            let _ = self.save_contact(c);
+        }
+        for t in &bundle.threads {
+            let _ = self.save_thread(t);
+        }
+        for call in &bundle.calls {
+            let _ = self.save_call(call);
+        }
+        let _ = self.save_apps(&bundle.apps);
+        self.log_audit(
+            "backup_restored",
+            &format!(
+                "Restored {} contacts, {} threads, {} calls, {} apps",
+                bundle.contacts.len(),
+                bundle.threads.len(),
+                bundle.calls.len(),
+                bundle.apps.len()
+            ),
+        );
         Ok(())
     }
 

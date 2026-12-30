@@ -935,7 +935,7 @@
                         android:id="@+id/btnSendUrl"
                         android:layout_width="0dp"
                         android:layout_height="76dp"
-                        android:layout_marginStart="4dp"
+                        android:layout_marginHorizontal="4dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_card"
                         android:clickable="true"
@@ -955,6 +955,33 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:text="Web URL"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/btnScanDoc"
+                        android:layout_width="0dp"
+                        android:layout_height="76dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_card"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical">
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:src="@drawable/ic_qr"
+                            app:tint="@color/rl_primary" />
+
+                        <TextView
+                            style="@style/RlCardTitle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Scan"
                             android:textSize="12.5sp" />
                     </LinearLayout>
                 </LinearLayout>

@@ -7,7 +7,7 @@ use crate::settings::{
 };
 use crate::state::{AppData, FeatureSettingsTab, SettingsSection};
 use crate::theme::{
-    card_frame, heading, mono, primary_button, search_input, secondary_button, segmented_pill,
+    card_frame, heading, mono, search_input, secondary_button, segmented_pill,
     semibold, setting_toggle_row, Palette,
 };
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Ui};
@@ -29,6 +29,13 @@ pub struct SecurityInfo<'a> {
     pub update_downloading: bool,
     pub update_can_install: bool,
     pub update_download_url: Option<&'a str>,
+    pub win_toast_block_reason: Option<&'a str>,
+    pub usb_direct_active: Option<&'a str>,
+    pub backup_passphrase: &'a mut String,
+    pub backup_status: &'a str,
+    pub backup_preview: Option<&'a crate::backup::BackupPreview>,
+    pub camera_backup_count: usize,
+    pub camera_backup_status: &'a str,
 }
 
 pub struct SettingsActions {
@@ -46,6 +53,16 @@ pub struct SettingsActions {
     pub primary_changed: Option<String>,
     pub check_updates: bool,
     pub install_update: bool,
+    pub test_notification: bool,
+    pub recheck_win_notifications: bool,
+    pub create_encrypted_backup: bool,
+    pub export_portable_backup: bool,
+    pub pick_restore_backup: bool,
+    pub confirm_restore_backup: bool,
+    pub cancel_restore_backup: bool,
+    pub camera_backup_now: bool,
+    pub update_camera_backup_dir: bool,
+    pub camera_backup_config_changed: bool,
     pub quit_app: bool,
     pub toast: Option<(String, String)>,
 }
@@ -76,6 +93,16 @@ pub fn render_settings(
         primary_changed: None,
         check_updates: false,
         install_update: false,
+        test_notification: false,
+        recheck_win_notifications: false,
+        create_encrypted_backup: false,
+        export_portable_backup: false,
+        pick_restore_backup: false,
+        confirm_restore_backup: false,
+        cancel_restore_backup: false,
+        camera_backup_now: false,
+        update_camera_backup_dir: false,
+        camera_backup_config_changed: false,
         quit_app: false,
         toast: None,
     };
@@ -152,7 +179,17 @@ pub fn render_settings(
                                     dirty |= render_devices(ui, data, settings, sec, &mut actions, has_icons, p);
                                 }
                                 SettingsSection::Features => {
-                                    dirty |= render_features(ui, settings, feature_tab, app_search, &mut actions, p);
+                                    dirty |= render_features(
+                                        ui,
+                                        settings,
+                                        feature_tab,
+                                        app_search,
+                                        sec.win_toast_block_reason,
+                                        sec.camera_backup_count,
+                                        sec.camera_backup_status,
+                                        &mut actions,
+                                        p,
+                                    );
                                 }
                                 SettingsSection::Help => {
                                     render_help(ui, settings, &mut actions, &mut dirty, p);
@@ -464,13 +501,7 @@ fn render_devices(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if primary_button(
-            ui,
-            format!("{} Add a mobile device", if has_icons { icons::ADD } else { "+" }),
-            p,
-        )
-        .clicked()
-        {
+        if crate::theme::primary_icon_button(ui, icons::ADD, "+", "Add a mobile device", has_icons, p).clicked() {
             actions.open_pairing = true;
         }
         if secondary_button(ui, "Manage devices in Windows Settings", p).clicked() {
@@ -496,10 +527,16 @@ fn render_devices(
                     ui.label(RichText::new(format!("{} • {} • Battery {}%", dev.model, dev.os_version, dev.battery_percent)).size(12.0).color(p.text_secondary));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(RichText::new("Remove").color(p.danger)).clicked() {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let rm_btn = egui::Button::new(semibold("Remove", 13.0, p.danger))
+                        .fill(p.bg_card)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(0.0, crate::theme::CONTROL_H));
+                    if ui.add(rm_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         remove_id = Some(dev.id.clone());
                     }
-                    if !is_primary && ui.button("Set primary").clicked() {
+                    if !is_primary && secondary_button(ui, "Set primary", p).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         s.primary_device_id = Some(dev.id.clone());
                         actions.primary_changed = Some(dev.id.clone());
                         dirty = true;
@@ -522,7 +559,102 @@ fn render_devices(
     }
 
     ui.add_space(10.0);
+    section_header(ui, "Local encrypted backup & export", p);
+    card_frame(p).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let last_lbl = s
+            .last_backup_at
+            .as_deref()
+            .unwrap_or("No backup created yet");
+        ui.label(
+            RichText::new(format!("Back up contacts, SMS, calls, and apps locally with AES-256-GCM. Last backup: {last_lbl}"))
+                .size(12.0)
+                .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new("Optional passphrase:").size(12.0).color(p.text_secondary));
+            let pw_w = ui.available_width().max(260.0);
+            egui::Frame::new()
+                .fill(p.bg_input)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(10, 0))
+                .show(ui, |ui| {
+                    ui.set_min_height(crate::theme::CONTROL_H - 2.0);
+                    ui.set_max_height(crate::theme::CONTROL_H - 2.0);
+                    ui.add_sized(
+                        egui::vec2((pw_w - 22.0).max(180.0), crate::theme::CONTROL_H - 2.0),
+                        egui::TextEdit::singleline(sec.backup_passphrase)
+                            .frame(egui::Frame::NONE)
+                            .password(true)
+                            .hint_text("Leave blank to use Windows DPAPI key")
+                            .align(egui::Align2::LEFT_CENTER),
+                    );
+                });
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if secondary_button(ui, "Save encrypted backup (.rlbak)", p).clicked() {
+                actions.create_encrypted_backup = true;
+            }
+            if secondary_button(ui, "Export .vcf / CSV / JSON", p).clicked() {
+                actions.export_portable_backup = true;
+            }
+            if secondary_button(ui, "Restore .rlbak…", p).clicked() {
+                actions.pick_restore_backup = true;
+            }
+        });
+        if !sec.backup_status.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(sec.backup_status).size(12.0).color(p.accent));
+        }
+        if let Some(pv) = sec.backup_preview {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(p.bg_window)
+                .stroke(egui::Stroke::new(1.0, p.accent))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.label(semibold(format!("Restore preview (v{}, {})", pv.app_version, pv.created_at.get(..19).unwrap_or(&pv.created_at)), 12.5, p.text_primary));
+                    ui.label(
+                        RichText::new(format!(
+                            "{} contacts • {} threads ({} messages) • {} calls • {} apps",
+                            pv.contacts_count, pv.threads_count, pv.messages_count, pv.calls_count, pv.apps_count
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if secondary_button(ui, "Confirm restore", p).clicked() {
+                            actions.confirm_restore_backup = true;
+                        }
+                        if secondary_button(ui, "Cancel", p).clicked() {
+                            actions.cancel_restore_backup = true;
+                        }
+                    });
+                });
+        }
+    });
+
+    ui.add_space(10.0);
     section_header(ui, "Connectivity & tray", p);
+    dirty |= setting_toggle_row(
+        ui,
+        "USB Direct Mode (adb reverse fallback)",
+        sec.usb_direct_active
+            .map(|s| format!("Active on USB device {s} — syncing directly over USB without Wi-Fi."))
+            .unwrap_or_else(|| "Automatically tunnel RustLink over USB when a phone is plugged in (great for locked-down Wi-Fi).".into())
+            .as_str(),
+        &mut s.usb_direct_enabled,
+        p,
+    );
+    ui.add_space(6.0);
     dirty |= setting_toggle_row(
         ui,
         "Bluetooth connectivity",
@@ -593,7 +725,7 @@ fn render_security_card(
         ui.horizontal(|ui| {
             ui.label(semibold("Certificate SHA-256 fingerprint (pin on phone)", 12.0, p.text_secondary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Copy").clicked() {
+                if secondary_button(ui, "Copy", p).clicked() {
                     let _ = platform::set_clipboard_text(sec.cert_fingerprint);
                     actions.toast = Some(("Copied fingerprint".into(), "SHA-256 certificate pin copied.".into()));
                 }
@@ -615,11 +747,13 @@ fn render_security_card(
             }
             if ui
                 .add(
-                    egui::Button::new(semibold("Revoke All Paired Devices", 12.5, p.danger))
+                    egui::Button::new(semibold("Revoke All Paired Devices", 13.0, p.danger))
                         .fill(p.bg_surface)
                         .stroke(egui::Stroke::new(1.0, p.danger))
-                        .corner_radius(CornerRadius::same(8)),
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(egui::vec2(0.0, crate::theme::CONTROL_H)),
                 )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 actions.revoke_all_devices = true;
@@ -635,7 +769,7 @@ fn render_security_card(
             } else {
                 format!("Show security audit log ({} events)", sec.audit_count)
             };
-            if ui.small_button(lbl).clicked() {
+            if secondary_button(ui, lbl, p).clicked() {
                 *sec.show_audit_log = !*sec.show_audit_log;
                 if *sec.show_audit_log {
                     actions.refresh_audit_log = true;
@@ -673,6 +807,9 @@ fn render_features(
     s: &mut AppSettings,
     ftab: &mut FeatureSettingsTab,
     app_search: &mut String,
+    win_toast_block_reason: Option<&str>,
+    camera_backup_count: usize,
+    camera_backup_status: &str,
     actions: &mut SettingsActions,
     p: Palette,
 ) -> bool {
@@ -771,6 +908,44 @@ fn render_features(
             });
         }
         FeatureSettingsTab::Notifications => {
+            if let Some(reason) = win_toast_block_reason {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 24))
+                    .stroke(egui::Stroke::new(1.0, p.warning))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(semibold("Windows desktop notifications are turned off", 14.0, p.warning));
+                        ui.label(RichText::new(reason).size(12.5).color(p.text_secondary));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if secondary_button(ui, "Open Windows Notification settings", p).clicked() {
+                                platform::open_path_or_url("ms-settings:notifications");
+                            }
+                            if secondary_button(ui, "Re-check", p).clicked() {
+                                actions.recheck_win_notifications = true;
+                            }
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+            card_frame(p).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(semibold("Test laptop notification", 13.5, p.text_primary));
+                        ui.label(RichText::new("Sends a Windows Action Center toast banner (RustLink AUMID registered).").size(12.0).color(p.text_secondary));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Send test notification", p).clicked() {
+                            actions.test_notification = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
             dirty |= setting_toggle_row(ui, "Show notifications for all my apps", "", &mut s.notifications_enabled, p);
             ui.add_space(6.0);
             dirty |= setting_toggle_row(ui, "Show badge on taskbar", "", &mut s.notifications_taskbar_badge, p);
@@ -784,6 +959,7 @@ fn render_features(
             dirty |= setting_toggle_row(ui, "Pause banners from apps when notifications are frequent", "", &mut s.notifications_throttle_frequent, p);
             ui.add_space(6.0);
             card_frame(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(RichText::new("Open notification banners in").strong().color(p.text_primary));
                 ui.horizontal(|ui| {
                     for tgt in [
@@ -842,6 +1018,55 @@ fn render_features(
                 &mut s.photos_allow_delete,
                 p,
             );
+            ui.add_space(10.0);
+            section_header(ui, "Wi-Fi Camera Roll Auto-Backup", p);
+            let before_en = s.camera_backup_enabled;
+            let before_wifi = s.camera_backup_wifi_only;
+            dirty |= setting_toggle_row(
+                ui,
+                "Incrementally back up new phone photos to this PC",
+                "Deduplicates by SHA-256 and organizes files into YYYY-MM subfolders.",
+                &mut s.camera_backup_enabled,
+                p,
+            );
+            ui.add_space(6.0);
+            dirty |= setting_toggle_row(
+                ui,
+                "Only back up over Wi-Fi",
+                "Skips automatic camera backup while on cellular data.",
+                &mut s.camera_backup_wifi_only,
+                p,
+            );
+            if s.camera_backup_enabled != before_en || s.camera_backup_wifi_only != before_wifi {
+                actions.camera_backup_config_changed = true;
+            }
+            ui.add_space(6.0);
+            card_frame(p).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(format!("Backup folder: {}", s.camera_backup_folder)).size(12.0).color(p.text_secondary));
+                ui.label(RichText::new(format!("{camera_backup_count} photo(s) backed up locally")).size(12.0).color(p.text_primary));
+                if !camera_backup_status.is_empty() {
+                    ui.label(RichText::new(camera_backup_status).size(11.5).color(p.accent));
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if secondary_button(ui, "Choose folder", p).clicked()
+                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                    {
+                        s.camera_backup_folder = dir.to_string_lossy().to_string();
+                        actions.update_camera_backup_dir = true;
+                        dirty = true;
+                    }
+                    if secondary_button(ui, "Back up now", p).clicked() {
+                        actions.camera_backup_now = true;
+                    }
+                    if secondary_button(ui, "Open folder", p).clicked() {
+                        let _ = std::fs::create_dir_all(&s.camera_backup_folder);
+                        platform::open_path_or_url(&s.camera_backup_folder);
+                    }
+                });
+            });
         }
         FeatureSettingsTab::Contacts => {
             dirty |= setting_toggle_row(ui, "Allow RustLink to display and manage the contact list from my mobile device", "", &mut s.contacts_enabled, p);
@@ -870,6 +1095,7 @@ fn render_features(
             );
             ui.add_space(6.0);
             card_frame(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(RichText::new("Hear audio from").strong().color(p.text_primary));
                 ui.horizontal(|ui| {
                     for out in [AudioOutputTarget::Computer, AudioOutputTarget::MobileDevice] {
@@ -954,9 +1180,11 @@ fn render_features(
             );
             ui.add_space(6.0);
             card_frame(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(RichText::new("Quick setup").strong().color(p.text_primary));
                 ui.label(RichText::new("Enable Personal Hotspot on your phone or manage Windows Mobile devices settings below.").size(12.0).color(p.text_secondary));
-                if ui.button("Open Windows Mobile devices settings").clicked() {
+                ui.add_space(6.0);
+                if secondary_button(ui, "Open Windows Mobile devices settings", p).clicked() {
                     platform::open_path_or_url("ms-settings:mobile-devices");
                 }
             });
@@ -974,10 +1202,11 @@ fn render_help(ui: &mut Ui, s: &mut AppSettings, actions: &mut SettingsActions, 
         ("Troubleshooting for Calls", "Ensure Bluetooth or ADB USB debugging is active for dialer handoff."),
         ("Troubleshooting for Notifications", "Check per-app notification rules under Features → Notifications."),
         ("Troubleshooting for Photos", "Confirm your phone is on the same Wi-Fi network as this PC."),
-        ("Troubleshooting for Apps & Phone screen", "Connect your Android device with USB debugging enabled for live screen previews."),
+        ("Troubleshooting for Apps & Phone screen", "Use Ask phone to cast for wireless MediaProjection screen mirroring (no USB needed). Enable RustLink Remote Control in phone Accessibility settings for touch, typing, and 1-click screenshots."),
         ("Troubleshooting for Pairing", "If QR scanning fails, ensure Windows Firewall allows the companion server port shown under My devices on Private networks."),
     ] {
         card_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new(title).size(14.0).strong().color(p.text_primary));
             ui.label(RichText::new(detail).size(12.0).color(p.text_secondary));
         });
@@ -985,20 +1214,19 @@ fn render_help(ui: &mut Ui, s: &mut AppSettings, actions: &mut SettingsActions, 
     }
     ui.add_space(8.0);
     *dirty |= setting_toggle_row(ui, "Skip feedback tutorial", "Jump directly to local diagnostics export.", &mut s.skip_feedback_tutorial, p);
-    ui.add_space(6.0);
-    card_frame(p).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button("Copy settings path").clicked() {
-                let path = AppSettings::settings_path().to_string_lossy().to_string();
-                let _ = platform::set_clipboard_text(&path);
-                actions.toast = Some(("Copied path".into(), path));
-            }
-            if ui.button("Open config folder").clicked() {
-                let dir = AppSettings::config_dir();
-                let _ = std::fs::create_dir_all(&dir);
-                platform::open_path_or_url(&dir.to_string_lossy());
-            }
-        });
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if secondary_button(ui, "Copy settings path", p).clicked() {
+            let path = AppSettings::settings_path().to_string_lossy().to_string();
+            let _ = platform::set_clipboard_text(&path);
+            actions.toast = Some(("Copied path".into(), path));
+        }
+        if secondary_button(ui, "Open config folder", p).clicked() {
+            let dir = AppSettings::config_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            platform::open_path_or_url(&dir.to_string_lossy());
+        }
     });
 }
 
@@ -1019,7 +1247,11 @@ fn render_updates_about(
         ui.label(RichText::new("Clean-room Rust companion desktop application built with egui/eframe, Tokio, Axum, rustls (TLS 1.2/1.3), AES-256-GCM, Windows DPAPI, and SQLite.").size(12.5).color(p.text_secondary));
         if !sec.bt_status_detail.is_empty() {
             ui.add_space(4.0);
-            ui.label(mono(format!("Bluetooth: {}", sec.bt_status_detail), 11.0, p.text_muted));
+            let bt_clean = sec
+                .bt_status_detail
+                .strip_prefix("Bluetooth ")
+                .unwrap_or(sec.bt_status_detail);
+            ui.label(mono(format!("Bluetooth: {bt_clean}"), 11.0, p.text_muted));
         }
         if !sec.update_status.is_empty() {
             ui.add_space(6.0);
@@ -1030,11 +1262,14 @@ fn render_updates_about(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             let btn_lbl = if sec.update_checking { "Checking…" } else { "Check for updates" };
+            let chk_btn = egui::Button::new(semibold(btn_lbl, 13.0, p.text_primary))
+                .fill(p.bg_card)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .min_size(egui::vec2(0.0, crate::theme::CONTROL_H));
             if ui
-                .add_enabled(
-                    !sec.update_checking && !sec.update_downloading,
-                    egui::Button::new(btn_lbl),
-                )
+                .add_enabled(!sec.update_checking && !sec.update_downloading, chk_btn)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 actions.check_updates = true;
@@ -1048,10 +1283,12 @@ fn render_updates_about(
                 if ui
                     .add_enabled(
                         !sec.update_downloading,
-                        egui::Button::new(semibold(lbl, 12.5, p.text_on_accent))
+                        egui::Button::new(semibold(lbl, 13.0, p.text_on_accent))
                             .fill(p.accent)
-                            .corner_radius(CornerRadius::same(8)),
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(egui::vec2(0.0, crate::theme::CONTROL_H)),
                     )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     actions.install_update = true;
@@ -1062,7 +1299,7 @@ fn render_updates_about(
                     platform::open_path_or_url(url);
                 }
             }
-            if ui.button("Export diagnostics JSON").clicked() {
+            if secondary_button(ui, "Export diagnostics JSON", p).clicked() {
                 actions.export_diagnostics = true;
             }
         });

@@ -64,6 +64,7 @@ pub enum AdbInputCmd {
     TouchUp { x: i32, y: i32 },
     Swipe { x1: i32, y1: i32, x2: i32, y2: i32, duration_ms: u32 },
     KeyEvent { keycode: i32 },
+    #[allow(dead_code)]
     Text { text: String },
 }
 
@@ -187,7 +188,7 @@ fn parse_wh(s: &str) -> Option<(u32, u32)> {
 fn stream_dimensions(phone_w: u32, phone_h: u32) -> (u32, u32, u32, u32) {
     let target_enc_w = 544.0_f32;
     let ar = (phone_h as f32 / phone_w.max(1) as f32).clamp(0.4, 3.0);
-    let round16 = |v: f32| -> u32 { (((v / 16.0).round() as u32).max(16 / 16)) * 16 };
+    let round16 = |v: f32| -> u32 { (((v / 16.0).round() as u32).max(1)) * 16 };
     let enc_w = round16(target_enc_w).clamp(320, 720);
     let enc_h = round16(enc_w as f32 * ar).clamp(320, 1440);
 
@@ -682,6 +683,30 @@ pub fn launch_app(adb_path: &str, serial: &str, package: &str) -> Result<(), Str
         Ok(())
     } else {
         Err(format!("Failed to launch {package}"))
+    }
+}
+
+pub fn is_usb_serial(serial: &str) -> bool {
+    !serial.contains(':') && !serial.contains("_adb-tls-connect")
+}
+
+/// Sets up `adb -s <serial> reverse tcp:<port> tcp:<port>` so a USB-connected phone reaches
+/// RustLink's pinned HTTPS/WSS server directly over USB (`127.0.0.1:<port>`) without Wi-Fi.
+pub fn ensure_adb_reverse(adb_path: &str, serial: &str, port: u16) -> Result<(), String> {
+    let spec = format!("tcp:{port}");
+    let out = hidden_command(adb_path)
+        .args(["-s", serial, "reverse", &spec, &spec])
+        .output()
+        .map_err(|e| format!("adb reverse failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "adb reverse returned non-zero status".into()
+        } else {
+            err
+        })
     }
 }
 

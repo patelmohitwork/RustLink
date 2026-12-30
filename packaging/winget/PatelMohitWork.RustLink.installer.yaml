@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: PatelMohitWork.RustLink
+PackageVersion: 0.3.1
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: rustlink.exe
+    PortableCommandAlias: rustlink
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/patelmohitwork/RustLink/releases/download/v0.3.1/RustLink-v0.3.1-windows-x64.zip
+    InstallerSha256: 7A14AA809AB46D7784D9296E7258837D7ADCCA8AF50371D54B5D35A6EA11F7C2
+ManifestType: installer
+ManifestVersion: 1.6.0

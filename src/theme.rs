@@ -346,6 +346,119 @@ pub fn secondary_button(ui: &mut egui::Ui, label: impl Into<String>, p: Palette)
     resp
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_icon_label_btn(
+    ui: &mut egui::Ui,
+    glyph: Option<&str>,
+    fallback: &str,
+    label: &str,
+    has_icons: bool,
+    bg: Color32,
+    bg_hover: Color32,
+    fg: Color32,
+    border: Stroke,
+    height: f32,
+    pad_x: f32,
+    icon_size: f32,
+    text_size: f32,
+    tooltip: Option<&str>,
+) -> egui::Response {
+    let icon_txt = glyph.map(|g| if has_icons { g } else { fallback });
+    let icon_font = if has_icons {
+        FontId::new(icon_size, FontFamily::Name("icons".into()))
+    } else {
+        FontId::new(text_size, FontFamily::Name("semibold".into()))
+    };
+    let text_font = FontId::new(text_size, FontFamily::Name("semibold".into()));
+
+    let icon_g = icon_txt.map(|t| ui.painter().layout_no_wrap(t.to_string(), icon_font, fg));
+    let text_g = ui.painter().layout_no_wrap(label.to_string(), text_font, fg);
+    let gap = if icon_g.is_some() { 7.0 } else { 0.0 };
+    let inner_w = icon_g.as_ref().map_or(0.0, |g| g.size().x) + gap + text_g.size().x;
+    let total_w = inner_w + pad_x * 2.0;
+
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(total_w, height), egui::Sense::click());
+    let a11y = tooltip.unwrap_or(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, a11y));
+
+    let fill = if resp.hovered() { bg_hover } else { bg };
+    let stroke = if resp.hovered() && border != Stroke::NONE {
+        Stroke::new(border.width, blend(border.color, fg, 0.25))
+    } else {
+        border
+    };
+    ui.painter().rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
+
+    let mut x = rect.center().x - inner_w * 0.5;
+    if let Some(ig) = icon_g {
+        let w = ig.size().x;
+        let iy = rect.center().y - ig.rect.center().y;
+        ui.painter().galley(egui::pos2(x, iy), ig, fg);
+        x += w + gap;
+    }
+    let ty = rect.center().y - text_g.rect.center().y;
+    ui.painter().galley(egui::pos2(x, ty), text_g, fg);
+
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(tip) = tooltip {
+        resp.on_hover_text(tip)
+    } else {
+        resp
+    }
+}
+
+pub fn primary_icon_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    fallback: &str,
+    label: &str,
+    has_icons: bool,
+    p: Palette,
+) -> egui::Response {
+    paint_icon_label_btn(
+        ui,
+        Some(glyph),
+        fallback,
+        label,
+        has_icons,
+        p.accent,
+        p.accent_hover,
+        p.text_on_accent,
+        Stroke::NONE,
+        CONTROL_H,
+        12.0,
+        13.5,
+        13.0,
+        None,
+    )
+}
+
+pub fn secondary_icon_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    fallback: &str,
+    label: &str,
+    has_icons: bool,
+    p: Palette,
+) -> egui::Response {
+    paint_icon_label_btn(
+        ui,
+        Some(glyph),
+        fallback,
+        label,
+        has_icons,
+        p.bg_card,
+        p.bg_card_hover,
+        p.text_primary,
+        Stroke::new(1.0, p.border),
+        CONTROL_H,
+        12.0,
+        13.5,
+        13.0,
+        None,
+    )
+}
+
 pub fn labeled_toolbar_btn(
     ui: &mut egui::Ui,
     glyph: &str,
@@ -355,21 +468,27 @@ pub fn labeled_toolbar_btn(
     p: Palette,
     tooltip: &str,
 ) -> bool {
-    let icon_txt = if has_icons { format!("{glyph}  {label}") } else { label.to_string() };
     let bg = if active { p.accent } else { p.bg_card };
+    let bg_hover = if active { p.accent_hover } else { p.bg_card_hover };
     let fg = if active { p.text_on_accent } else { p.text_primary };
     let border = if active { Stroke::NONE } else { Stroke::new(1.0, p.border) };
-    let resp = ui.add(
-        egui::Button::new(semibold(icon_txt, 12.5, fg))
-            .fill(bg)
-            .stroke(border)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(egui::vec2(0.0, CONTROL_H)),
-    );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tooltip)
-        .clicked()
+    paint_icon_label_btn(
+        ui,
+        Some(glyph),
+        "",
+        label,
+        has_icons,
+        bg,
+        bg_hover,
+        fg,
+        border,
+        CONTROL_H,
+        11.0,
+        13.5,
+        12.5,
+        Some(tooltip),
+    )
+    .clicked()
 }
 
 pub fn status_pill(ui: &mut egui::Ui, label: &str, color: Color32) {

@@ -2,30 +2,30 @@
   const REPO = "patelmohitwork/RustLink";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const FALLBACK_RELEASE = {
-    tag_name: "v0.3.1",
-    published_at: "2026-12-29T17:35:00Z",
-    html_url: `https://github.com/${REPO}/releases/tag/v0.3.1`,
+    tag_name: "v0.4.0",
+    published_at: "2026-12-31T01:05:00Z",
+    html_url: `https://github.com/${REPO}/releases/tag/v0.4.0`,
     assets: [
       {
-        name: "RustLink-v0.3.1-windows-x64.zip",
-        size: 5900000,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/RustLink-v0.3.1-windows-x64.zip`,
+        name: "RustLink-v0.4.0-windows-x64.zip",
+        size: 6100000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/RustLink-v0.4.0-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Installer + Portable",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
         sha256: ""
       },
       {
         name: "rustlink.exe",
-        size: 13850000,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/rustlink.exe`,
+        size: 14100000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
         sha256: ""
       },
       {
-        name: "RustLink-v0.3.1-android-universal.apk",
-        size: 24040000,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/RustLink-v0.3.1-android-universal.apk`,
+        name: "RustLink-v0.4.0-android-universal.apk",
+        size: 24090000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/RustLink-v0.4.0-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
         sha256: ""
@@ -33,7 +33,7 @@
       {
         name: "SHA256SUMS.txt",
         size: 320,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.3.1/SHA256SUMS.txt`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/SHA256SUMS.txt`,
         label: "Checksums",
         desc: "SHA-256 verification digests for every asset published in this release.",
         sha256: ""
@@ -57,7 +57,12 @@
     { area: "windows", title: "Calls history, dialer & Ring PC alert", desc: "Filterable call log, contact-matched dialer keypad, native Android call handoff, and a pulsing Ringing this PC overlay with looping winmm.dll alert audio.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Photos lazy preview grid & real date sort", desc: "Aspect-preserved 280 px previews, lazy full-res lightbox, DATE_TAKEN + filename date fallback sorting, drag-and-drop import/send, rotate, zoom, and delete confirmation.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Apps & wireless MediaProjection screen cast", desc: "Synced app icons, app launch, and a floating Control screen window streaming ~30 fps over pinned /ws/screen (no USB/ADB or PNG fallback), with optional AccessibilityService touch, explicit Stopped/Requesting/Live/Paused/Error states, and cancel-safe request IDs.", tags: ["Windows", "Android"] },
-    { area: "windows", title: "Resumable chunked transfers & Share shortcut", desc: "4 MB chunked resumable uploads with per-chunk SHA-256 and 409 gap resync, 64 KB streaming Range downloads, live speed/ETA progress, Android Pause/Resume/Cancel, collision-safe staging, and Share with RustLink targets.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Indexed hidden chunked transfers (16 MiB) & Share shortcut", desc: "16 MiB default chunked uploads (32 MiB ceiling) staged on disk inside hidden .rustlink_chunks folders (FILE_ATTRIBUTE_HIDDEN) with per-chunk index, size, and SHA-256 verification, out-of-order resume, 64 KiB streaming assembly and hashing (zero full-file RAM spike), HTTP Range downloads, and Share with RustLink targets.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Live notification progress bars", desc: "Native Windows Toast adaptive <progress> bars updated silently in place (Tag/Group + NotificationData on a FIFO worker thread) plus a low-importance Android transfer channel with inline Pause/Resume and Cancel buttons.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Guest Web Send link & remote phone file browser", desc: "Share an ephemeral QR upload page (port+1, 24-hex CSPRNG token, 15/30/60 min expiry, 250 MB cap) for guests without the app, and browse/download/delete phone MediaStore files right from Windows.", tags: ["Windows", "Android"] },
+    { area: "android", title: "One-click phone screenshot & Phone-as-Scanner", desc: "Take phone screenshots via Android 11+ AccessibilityService (Shot, tray menu, or Ctrl+Shift+S), scan barcodes straight to PC clipboard, or scan documents to crisp PDF/PNG offline via ML Kit.", tags: ["Android", "Windows"] },
+    { area: "security", title: "Encrypted .rlbak backup & Wi-Fi Camera Roll backup", desc: "Export/restore AES-256-GCM .rlbak archives (optional passphrase or DPAPI Vault key) plus portable VCF/JSON/CSV files with preview-before-restore, and auto-back up Camera Roll photos over Wi-Fi.", tags: ["Security", "Windows", "Android"] },
+    { area: "windows", title: "USB Direct mode, PC → Phone text alerts & quick replies", desc: "Auto-probes adb reverse (127.0.0.1 first) for USB Direct transfers, sends Control screen text as tap-to-copy Android notifications, fixes WearableExtender/sbn.key quick replies, and registers Windows AppUserModelId with live toast-block diagnostics.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Instant media sync & interactive seek scrubber", desc: "Real-time Android MediaSession callbacks push song title, artist, and duration immediately; click or drag the PC scrubber or tap −10s/+10s to seek right on your phone.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Full-color emoji, Indic scripts & accessible UI", desc: "Native epaint color_fonts (seguiemj.ttf + seguisym.ttf) and Nirmala.ttc Indic fallback render original emojis and regional SMS text; larger WCAG AA-contrast typography, labeled actions, and accesskit names across 980px+ layouts.", tags: ["Windows", "Accessibility"] },
     { area: "windows", title: "Contacts directory & quick actions", desc: "Full A–Z contact sync, favorites filter, Favorites first / A–Z / Z–A sorting, and one-click call or message buttons.", tags: ["Windows", "Android"] },
@@ -81,7 +86,7 @@
     { group: "high", title: "Android release keystore signing", desc: "Document custom production keystore setup (without committing secrets) so future APK updates never trigger key-change reinstalls or Play Protect warnings.", tags: ["High Priority", "Android"] },
     { group: "high", title: "Large-file (100 MB–2 GB) field benchmarks", desc: "Stress-test multi-hundred-MB and 2 GB resumable transfers end-to-end across real Wi-Fi and Tailscale links.", tags: ["High Priority", "Desktop", "Android"] },
     { group: "desktop", title: "Native WinRT toast notifications", desc: "Replace PowerShell-invoked Windows toast alerts with direct WinRT / windows-rs calls for zero spawn latency.", tags: ["Desktop"] },
-    { group: "desktop", title: "MSI installer, Scoop & winget", desc: "Package RustLink for winget/Scoop and provide an optional signed Windows installer beyond the per-user script.", tags: ["Desktop", "Distribution"] },
+    { group: "desktop", title: "MSI/Inno installer, Scoop & winget", desc: "Inno Setup script, Scoop manifest, and winget manifests are drafted in packaging/ — still needs code signing, published setup exe, and repo submissions.", tags: ["Desktop", "Distribution"] },
     { group: "desktop", title: "Multi-device switching polish", desc: "Improve managing multiple paired phones concurrently with per-device preferences and connection history.", tags: ["Desktop"] },
     { group: "desktop", title: "Classic Bluetooth HFP audio routing", desc: "Route active phone call audio (microphone and speakers) through Windows over Bluetooth Hands-Free Profile.", tags: ["Desktop", "Bluetooth"] },
     { group: "desktop", title: "Modern Windows 11 Share flyout", desc: "Optional signed MSIX sparse package so Share with RustLink appears directly in the modern Share sheet instead of only Send to.", tags: ["Desktop"] },
@@ -335,7 +340,7 @@
     });
   }
 
-  // Render immediately with verified v0.3.1 fallback, then hydrate live from GitHub Releases API
+  // Render immediately with verified v0.4.0 fallback, then hydrate live from GitHub Releases API
   renderRelease(FALLBACK_RELEASE, {}, false);
 
   (async () => {

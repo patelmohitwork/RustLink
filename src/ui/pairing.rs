@@ -1,6 +1,6 @@
 use crate::platform;
 use crate::state::{AppData, DeviceKind, PairingSession, PairingTab};
-use crate::theme::{card_frame, Palette};
+use crate::theme::{card_frame, secondary_button, Palette};
 use egui::{Color32, CornerRadius, RichText, Stroke};
 
 pub struct PairingActions {
@@ -156,7 +156,10 @@ pub fn render_pairing_modal(
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let base_url = pairing.base_url();
                             ui.label(RichText::new(&base_url).strong().color(p.text_primary));
-                            if ui.small_button("Copy").clicked() {
+                            if secondary_button(ui, "Copy", p)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 let _ = platform::set_clipboard_text(&base_url);
                             }
                         });

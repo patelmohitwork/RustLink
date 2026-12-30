@@ -209,6 +209,14 @@ pub struct AppSettings {
     pub allow_remote_power_actions: bool,
     pub file_transfer_folder: String,
     pub instant_hotspot_enabled: bool,
+    // --- Camera Roll Auto-Backup, USB Direct & Local Backup (#22, #28, #20) ---
+    pub camera_backup_enabled: bool,
+    pub camera_backup_folder: String,
+    #[serde(default = "default_true")]
+    pub camera_backup_wifi_only: bool,
+    #[serde(default = "default_true")]
+    pub usb_direct_enabled: bool,
+    pub last_backup_at: Option<String>,
 
     // --- Preview & Feedback ---
     pub preview_channel: bool,
@@ -302,6 +310,15 @@ impl Default for AppSettings {
             allow_remote_power_actions: true,
             file_transfer_folder: downloads.to_string_lossy().to_string(),
             instant_hotspot_enabled: false,
+            camera_backup_enabled: false,
+            camera_backup_folder: directories::UserDirs::new()
+                .and_then(|u| u.picture_dir().map(|p| p.join("RustLink Backup")))
+                .unwrap_or_else(|| PathBuf::from("Pictures").join("RustLink Backup"))
+                .to_string_lossy()
+                .to_string(),
+            camera_backup_wifi_only: true,
+            usb_direct_enabled: true,
+            last_backup_at: None,
 
             preview_channel: false,
             skip_feedback_tutorial: false,

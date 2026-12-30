@@ -228,6 +228,7 @@ pub fn render_calls(
                                     .frame(egui::Frame::NONE)
                                     .hint_text("Enter number or contact")
                                     .font(egui::FontId::new(15.0, egui::FontFamily::Monospace))
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(f32::INFINITY),
                             );
                         });
@@ -300,16 +301,30 @@ pub fn render_calls(
                     let back_w = 40.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let call_btn = egui::Button::new(semibold(
-                            format!("{}  Call", if has_icons { icons::PHONE } else { "TEL" }),
-                            13.5,
+                        let call_w = (keypad_total_w - back_w - 8.0).max(120.0);
+                        let (cr, cresp) = ui.allocate_exact_size(egui::vec2(call_w, 40.0), egui::Sense::click());
+                        cresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Place call"));
+                        ui.painter().rect_filled(cr, CornerRadius::same(10), p.success);
+                        let ig = ui.painter().layout_no_wrap(
+                            if has_icons { icons::PHONE } else { "TEL" }.to_string(),
+                            if has_icons {
+                                egui::FontId::new(14.0, egui::FontFamily::Name("icons".into()))
+                            } else {
+                                egui::FontId::new(13.5, egui::FontFamily::Name("semibold".into()))
+                            },
                             p.on_success,
-                        ))
-                        .fill(p.success)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(10))
-                        .min_size(egui::vec2((keypad_total_w - back_w - 8.0).max(120.0), 40.0));
-                        if ui.add(call_btn).clicked() && !st.dial_input.trim().is_empty() {
+                        );
+                        let tg = ui.painter().layout_no_wrap(
+                            "Call".into(),
+                            egui::FontId::new(13.5, egui::FontFamily::Name("semibold".into())),
+                            p.on_success,
+                        );
+                        let gap = 7.0;
+                        let iw = ig.size().x;
+                        let sx = cr.center().x - (iw + gap + tg.size().x) * 0.5;
+                        ui.painter().galley(egui::pos2(sx, cr.center().y - ig.rect.center().y), ig, p.on_success);
+                        ui.painter().galley(egui::pos2(sx + iw + gap, cr.center().y - tg.rect.center().y), tg, p.on_success);
+                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !st.dial_input.trim().is_empty() {
                             let num = st.dial_input.trim().to_string();
                             let name = data
                                 .contacts

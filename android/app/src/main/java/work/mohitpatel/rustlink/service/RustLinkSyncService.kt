@@ -224,6 +224,21 @@ class RustLinkSyncService : Service() {
                     }
                 }
             }
+            ACTION_TRANSFER_PAUSE -> {
+                intent.getStringExtra(EXTRA_TRANSFER_ID)?.let { id ->
+                    pauseTransfer(id)
+                }
+            }
+            ACTION_TRANSFER_RESUME -> {
+                intent.getStringExtra(EXTRA_TRANSFER_ID)?.let { id ->
+                    resumeTransfer(id)
+                }
+            }
+            ACTION_TRANSFER_CANCEL -> {
+                intent.getStringExtra(EXTRA_TRANSFER_ID)?.let { id ->
+                    cancelTransfer(id)
+                }
+            }
             else -> {
                 stoppedByUser = false
                 activePc = (application as RustLinkApp).store.getActivePc()
@@ -775,7 +790,14 @@ class RustLinkSyncService : Service() {
             "reply_notification" -> {
                 val id = obj.optString("id")
                 val body = obj.optString("body")
-                val ok = RustLinkNotificationListener.sendQuickReply(this, id, body)
+                val (ok, reason) = RustLinkNotificationListener.sendQuickReply(this, id, body)
+                sendJson(
+                    JSONObject()
+                        .put("type", "notification_reply_result")
+                        .put("id", id)
+                        .put("ok", ok)
+                        .put("reason", reason)
+                )
                 if (ok) {
                     val preview = if (body.length > 60) "${body.take(60)}…" else body
                     postActivityNotification(
@@ -897,6 +919,25 @@ class RustLinkSyncService : Service() {
             }
             "sync_now" -> {
                 schedulePhoneSync(debounceMs = 100L, includePhotos = true)
+                RustLinkNotificationListener.syncActiveNotificationsNow()
+                val prefs = getSharedPreferences("rustlink_pc_prefs", Context.MODE_PRIVATE)
+                if (prefs.getBoolean("camera_backup_enabled", false)) {
+                    val wifiOnly = prefs.getBoolean("camera_backup_wifi_only", true)
+                    val pc = activePc
+                    val ip = activeIp
+                    if (pc != null && ip != null) {
+                        scope.launch(Dispatchers.IO) {
+                            PhoneDataSync.runCameraRollBackup(
+                                this@RustLinkSyncService,
+                                pc,
+                                ip,
+                                wifiOnly
+                            ) { msg ->
+                                sendJson(JSONObject().put("type", "camera_backup_status").put("status", msg))
+                            }
+                        }
+                    }
+                }
                 postActivityNotification(
                     this,
                     id = 2208,
@@ -904,6 +945,134 @@ class RustLinkSyncService : Service() {
                     body = "Refreshing messages, calls, contacts, photos, and apps",
                     iconRes = R.drawable.ic_share
                 )
+            }
+            "send_notification" -> {
+                val text = obj.optString("text").trim()
+                if (text.isNotEmpty()) {
+                    postPcTextNotification(text)
+                }
+            }
+            "list_phone_files" -> {
+                val reqId = obj.optString("req_id")
+                val folder = obj.optString("folder", "downloads")
+                scope.launch(Dispatchers.IO) {
+                    val (arr, err) = PhoneDataSync.listPhoneFiles(this@RustLinkSyncService, folder)
+                    val resp = JSONObject()
+                        .put("type", "phone_files_list")
+                        .put("req_id", reqId)
+                        .put("folder", folder)
+                        .put("files", arr)
+                    if (!err.isNullOrBlank()) resp.put("error", err)
+                    sendJson(resp)
+                }
+            }
+            "pull_phone_file" -> {
+                val uriStr = obj.optString("uri")
+                val name = obj.optString("name", "phone_file")
+                if (uriStr.isNotBlank()) {
+                    startResumableUploadInternal(Uri.parse(uriStr), name, TransferKind.FILE)
+                }
+            }
+            "delete_phone_file" -> {
+                val uriStr = obj.optString("uri")
+                val name = obj.optString("name", "file")
+                scope.launch(Dispatchers.IO) {
+                    val (ok, reason) = try {
+                        val rows = contentResolver.delete(Uri.parse(uriStr), null, null)
+                        (rows > 0) to if (rows > 0) "" else "File could not be deleted (may belong to another app)."
+                    } catch (se: SecurityException) {
+                        false to "Android blocked deletion (requires user confirmation on phone)."
+                    } catch (t: Throwable) {
+                        false to (t.message ?: "Delete failed")
+                    }
+                    sendJson(
+                        JSONObject()
+                            .put("type", "phone_file_delete_result")
+                            .put("uri", uriStr)
+                            .put("name", name)
+                            .put("ok", ok)
+                            .put("reason", reason)
+                    )
+                }
+            }
+            "take_screenshot" -> {
+                val pc = activePc
+                val ip = activeIp
+                if (pc == null || ip == null) return
+                RustLinkAccessibilityService.captureScreenshotPng { png, err ->
+                    if (png == null) {
+                        val reason = err ?: "Enable RustLink Remote Control in Android Accessibility settings for 1-click screenshots."
+                        sendJson(
+                            JSONObject()
+                                .put("type", "screenshot_error")
+                                .put("reason", reason)
+                        )
+                        postActivityNotification(
+                            this@RustLinkSyncService,
+                            id = 2309,
+                            title = "Screenshot needs Accessibility",
+                            body = reason,
+                            iconRes = R.drawable.ic_smartphone
+                        )
+                        return@captureScreenshotPng
+                    }
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                        .format(java.util.Date())
+                    val fname = "Screenshot_RustLink_$stamp.png"
+                    scope.launch(Dispatchers.IO) {
+                        val res = RustLinkClient.uploadBytes(
+                            pc,
+                            ip,
+                            fname,
+                            png,
+                            mime = "image/png",
+                            queryKind = "screenshot"
+                        )
+                        if (res.isSuccess) {
+                            postActivityNotification(
+                                this@RustLinkSyncService,
+                                id = 2309,
+                                title = "Screenshot sent to PC",
+                                body = fname,
+                                iconRes = R.drawable.ic_check
+                            )
+                        } else {
+                            sendJson(
+                                JSONObject()
+                                    .put("type", "screenshot_error")
+                                    .put("reason", res.exceptionOrNull()?.message ?: "Upload failed")
+                            )
+                        }
+                    }
+                }
+            }
+            "configure_camera_backup" -> {
+                val enabled = obj.optBoolean("enabled", false)
+                val wifiOnly = obj.optBoolean("wifi_only", true)
+                val triggerNow = obj.optBoolean("trigger_now", false)
+                val prefs = getSharedPreferences("rustlink_pc_prefs", Context.MODE_PRIVATE)
+                prefs.edit()
+                    .putBoolean("camera_backup_enabled", enabled)
+                    .putBoolean("camera_backup_wifi_only", wifiOnly)
+                    .apply()
+                if (enabled && triggerNow) {
+                    val pc = activePc ?: return
+                    val ip = activeIp ?: return
+                    scope.launch(Dispatchers.IO) {
+                        PhoneDataSync.runCameraRollBackup(
+                            this@RustLinkSyncService,
+                            pc,
+                            ip,
+                            wifiOnly
+                        ) { msg ->
+                            sendJson(
+                                JSONObject()
+                                    .put("type", "camera_backup_status")
+                                    .put("status", msg)
+                            )
+                        }
+                    }
+                }
             }
             "file_available" -> {
                 val pc = activePc ?: return
@@ -1022,6 +1191,120 @@ class RustLinkSyncService : Service() {
     private val canceledIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val savedUploadParams = java.util.concurrent.ConcurrentHashMap<String, Triple<Uri, String, TransferKind>>()
     private val savedDownloadEntries = java.util.concurrent.ConcurrentHashMap<String, PcFileEntry>()
+    private val lastTransferNotifMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastTransferNotifPct = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun transferNotifId(id: String): Int = 3000 + (id.hashCode() and 0x7FFF)
+
+    private fun postTransferProgressNotification(
+        id: String,
+        filename: String,
+        bytesDone: Long,
+        totalBytes: Long,
+        speedBps: Long,
+        outgoing: Boolean,
+        paused: Boolean = false,
+        statusOverride: String? = null
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val pct = if (totalBytes > 0L) ((bytesDone * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+        val now = System.currentTimeMillis()
+        if (!paused && statusOverride == null && pct in 1..99) {
+            val prevMs = lastTransferNotifMs[id] ?: 0L
+            val prevPct = lastTransferNotifPct[id] ?: -1
+            if (pct == prevPct && (now - prevMs) < 450L) return
+            if ((now - prevMs) < 350L) return
+        }
+        lastTransferNotifMs[id] = now
+        lastTransferNotifPct[id] = pct
+
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                TRANSFER_CHANNEL_ID,
+                "RustLink File Transfers",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Live progress bars for file uploads and downloads"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+
+        val notifId = transferNotifId(id)
+        val openPi = PendingIntent.getActivity(
+            this,
+            notifId,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val toggleAction = if (paused) ACTION_TRANSFER_RESUME else ACTION_TRANSFER_PAUSE
+        val toggleLabel = if (paused) "Resume" else "Pause"
+        val togglePi = PendingIntent.getService(
+            this,
+            notifId + 1,
+            Intent(this, RustLinkSyncService::class.java).apply {
+                action = toggleAction
+                putExtra(EXTRA_TRANSFER_ID, id)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val cancelPi = PendingIntent.getService(
+            this,
+            notifId + 2,
+            Intent(this, RustLinkSyncService::class.java).apply {
+                action = ACTION_TRANSFER_CANCEL
+                putExtra(EXTRA_TRANSFER_ID, id)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val title = when {
+            paused && outgoing -> "Upload paused • $pct%"
+            paused -> "Download paused • $pct%"
+            outgoing && totalBytes > 0L -> "Sending to PC • $pct%"
+            outgoing -> "Sending to PC…"
+            totalBytes > 0L -> "Receiving from PC • $pct%"
+            else -> "Receiving from PC…"
+        }
+        val speedPart = if (!paused && speedBps > 0L) " • ${AppUtils.formatBytes(speedBps)}/s" else ""
+        val sizePart = if (totalBytes > 0L) {
+            " • ${AppUtils.formatBytes(bytesDone)} / ${AppUtils.formatBytes(totalBytes)}"
+        } else {
+            ""
+        }
+        val body = statusOverride?.let { "$filename • $it$sizePart" } ?: "$filename$sizePart$speedPart"
+        val iconRes = when {
+            paused -> R.drawable.ic_file
+            outgoing -> android.R.drawable.stat_sys_upload
+            else -> android.R.drawable.stat_sys_download
+        }
+        val notif = NotificationCompat.Builder(this, TRANSFER_CHANNEL_ID)
+            .setSmallIcon(iconRes)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setProgress(100, pct, totalBytes <= 0L && !paused)
+            .setOngoing(!paused)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+            .addAction(0, toggleLabel, togglePi)
+            .addAction(0, "Cancel", cancelPi)
+            .build()
+        nm.notify(notifId, notif)
+    }
+
+    private fun clearTransferNotification(id: String) {
+        lastTransferNotifMs.remove(id)
+        lastTransferNotifPct.remove(id)
+        getSystemService(NotificationManager::class.java)?.cancel(transferNotifId(id))
+    }
 
     private fun startResumableUploadInternal(uri: Uri, displayName: String, kind: TransferKind, existingId: String? = null): Boolean {
         val pc = activePc ?: return false
@@ -1041,6 +1324,15 @@ class RustLinkSyncService : Service() {
                 paused = false,
                 status = "Starting…"
             )
+        )
+        postTransferProgressNotification(
+            id = id,
+            filename = displayName,
+            bytesDone = 0L,
+            totalBytes = 0L,
+            speedBps = 0L,
+            outgoing = true,
+            statusOverride = "Starting…"
         )
         scope.launch {
             val store = (application as RustLinkApp).store
@@ -1067,11 +1359,20 @@ class RustLinkSyncService : Service() {
                             status = "$pct%"
                         )
                     )
+                    postTransferProgressNotification(
+                        id = id,
+                        filename = displayName,
+                        bytesDone = done,
+                        totalBytes = total,
+                        speedBps = speed,
+                        outgoing = true
+                    )
                 }
             )
             res.onSuccess { up ->
                 savedUploadParams.remove(id)
                 removeActiveTransfer(id)
+                clearTransferNotification(id)
                 store.addTransfer(
                     TransferRecord(
                         id = id,
@@ -1094,22 +1395,37 @@ class RustLinkSyncService : Service() {
                     iconRes = R.drawable.ic_check
                 )
             }.onFailure { err ->
+                val cur = _activeTransfers.value.find { it.id == id }
                 when (err) {
                     is work.mohitpatel.rustlink.net.TransferPausedException -> {
                         markActiveTransferPaused(id, true)
+                        postTransferProgressNotification(
+                            id = id,
+                            filename = displayName,
+                            bytesDone = cur?.bytesDone ?: 0L,
+                            totalBytes = cur?.totalBytes ?: 0L,
+                            speedBps = 0L,
+                            outgoing = true,
+                            paused = true,
+                            statusOverride = "Paused"
+                        )
                     }
                     is work.mohitpatel.rustlink.net.TransferCanceledException -> {
                         savedUploadParams.remove(id)
                         removeActiveTransfer(id)
+                        clearTransferNotification(id)
                     }
                     else -> {
                         markActiveTransferPaused(id, true, "Error — tap Resume")
-                        postActivityNotification(
-                            context = this@RustLinkSyncService,
-                            id = 2206,
-                            title = "Upload paused",
-                            body = "$displayName • ${err.message ?: "connection interrupted"}",
-                            iconRes = R.drawable.ic_file
+                        postTransferProgressNotification(
+                            id = id,
+                            filename = displayName,
+                            bytesDone = cur?.bytesDone ?: 0L,
+                            totalBytes = cur?.totalBytes ?: 0L,
+                            speedBps = 0L,
+                            outgoing = true,
+                            paused = true,
+                            statusOverride = err.message ?: "Connection interrupted"
                         )
                     }
                 }
@@ -1134,6 +1450,15 @@ class RustLinkSyncService : Service() {
                 paused = false,
                 status = "Downloading…"
             )
+        )
+        postTransferProgressNotification(
+            id = entry.id,
+            filename = entry.filename,
+            bytesDone = 0L,
+            totalBytes = entry.sizeBytes,
+            speedBps = 0L,
+            outgoing = false,
+            statusOverride = "Starting…"
         )
         scope.launch {
             try {
@@ -1161,11 +1486,20 @@ class RustLinkSyncService : Service() {
                                 status = "$pct%"
                             )
                         )
+                        postTransferProgressNotification(
+                            id = entry.id,
+                            filename = entry.filename,
+                            bytesDone = done,
+                            totalBytes = total,
+                            speedBps = speed,
+                            outgoing = false
+                        )
                     }
                 )
                     .onSuccess { res ->
                         savedDownloadEntries.remove(entry.id)
                         removeActiveTransfer(entry.id)
+                        clearTransferNotification(entry.id)
                         store.addTransfer(
                             TransferRecord(
                                 id = entry.id,
@@ -1190,16 +1524,38 @@ class RustLinkSyncService : Service() {
                         )
                     }
                     .onFailure { err ->
+                        val cur = _activeTransfers.value.find { it.id == entry.id }
                         when (err) {
                             is work.mohitpatel.rustlink.net.TransferPausedException -> {
                                 markActiveTransferPaused(entry.id, true)
+                                postTransferProgressNotification(
+                                    id = entry.id,
+                                    filename = entry.filename,
+                                    bytesDone = cur?.bytesDone ?: 0L,
+                                    totalBytes = cur?.totalBytes ?: entry.sizeBytes,
+                                    speedBps = 0L,
+                                    outgoing = false,
+                                    paused = true,
+                                    statusOverride = "Paused"
+                                )
                             }
                             is work.mohitpatel.rustlink.net.TransferCanceledException -> {
                                 savedDownloadEntries.remove(entry.id)
                                 removeActiveTransfer(entry.id)
+                                clearTransferNotification(entry.id)
                             }
                             else -> {
                                 markActiveTransferPaused(entry.id, true, "Paused — tap Resume")
+                                postTransferProgressNotification(
+                                    id = entry.id,
+                                    filename = entry.filename,
+                                    bytesDone = cur?.bytesDone ?: 0L,
+                                    totalBytes = cur?.totalBytes ?: entry.sizeBytes,
+                                    speedBps = 0L,
+                                    outgoing = false,
+                                    paused = true,
+                                    statusOverride = err.message ?: "Paused — tap Resume"
+                                )
                             }
                         }
                     }
@@ -1338,6 +1694,48 @@ class RustLinkSyncService : Service() {
             .build()
     }
 
+    private fun postPcTextNotification(text: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val chId = "rustlink_pc_text"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                chId,
+                "Text from PC",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Messages and text sent from RustLink on your PC"
+            }
+            nm.createNotificationChannel(ch)
+        }
+        val tapIntent = Intent(this, MainActivity::class.java).apply {
+            action = MainActivity.ACTION_COPY_PC_TEXT
+            putExtra(MainActivity.EXTRA_COPY_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val notifId = (System.currentTimeMillis() % 100_000L).toInt() + 5000
+        val pi = PendingIntent.getActivity(
+            this,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = NotificationCompat.Builder(this, chId)
+            .setSmallIcon(R.drawable.ic_clipboard)
+            .setContentTitle("Text from PC")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(notifId, n)
+    }
+
     private fun updateNotification(title: String, body: String) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, buildNotification(title, body))
@@ -1355,10 +1753,15 @@ class RustLinkSyncService : Service() {
         private const val CHANNEL_ID = "rustlink_sync"
         private const val ACTION_CHANNEL_ID = "rustlink_actions"
         private const val ACTIVITY_CHANNEL_ID = "rustlink_activity"
+        private const val TRANSFER_CHANNEL_ID = "rustlink_transfers"
         private const val NOTIF_ID = 1001
         const val ACTION_RECONNECT = "work.mohitpatel.rustlink.RECONNECT"
         const val ACTION_SYNC_NOW = "work.mohitpatel.rustlink.SYNC_NOW"
         const val ACTION_STOP = "work.mohitpatel.rustlink.STOP"
+        const val ACTION_TRANSFER_PAUSE = "work.mohitpatel.rustlink.TRANSFER_PAUSE"
+        const val ACTION_TRANSFER_RESUME = "work.mohitpatel.rustlink.TRANSFER_RESUME"
+        const val ACTION_TRANSFER_CANCEL = "work.mohitpatel.rustlink.TRANSFER_CANCEL"
+        const val EXTRA_TRANSFER_ID = "transfer_id"
 
         fun postActivityNotification(
             context: Context,
@@ -1440,6 +1843,7 @@ class RustLinkSyncService : Service() {
             svc.savedUploadParams.remove(id)
             svc.savedDownloadEntries.remove(id)
             svc.removeActiveTransfer(id)
+            svc.clearTransferNotification(id)
             val pc = svc.activePc
             val ip = svc.activeIp
             if (pc != null && ip != null) {
@@ -1593,5 +1997,14 @@ class RustLinkSyncService : Service() {
                 .put("url", url)
                 .put("device_name", Build.MODEL)
         )
+
+        fun uploadBytesToPc(filename: String, bytes: ByteArray, mime: String): Boolean {
+            val svc = instance ?: return false
+            val pc = svc.activePc ?: return false
+            val ip = svc.activeIp ?: return false
+            return kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                RustLinkClient.uploadBytes(pc, ip, filename, bytes, mime).isSuccess
+            }
+        }
     }
 }

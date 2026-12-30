@@ -202,6 +202,120 @@ object RustLinkClient {
         }
     }
 
+    suspend fun uploadBytes(
+        pc: PairedPc,
+        activeIp: String,
+        filename: String,
+        bytes: ByteArray,
+        mime: String = "application/octet-stream",
+        queryKind: String? = null
+    ): Result<UploadResult> = withContext(Dispatchers.IO) {
+        val client = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 5000L, writeTimeoutMs = 60_000L)
+        try {
+            runCatching {
+                val body = bytes.toRequestBody(mime.toMediaType())
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", filename, body)
+                    .build()
+                val path = if (queryKind.isNullOrBlank()) "/api/upload" else "/api/upload?kind=$queryKind"
+                val req = Request.Builder()
+                    .url("https://$activeIp:${pc.port}$path")
+                    .header("Authorization", "Bearer ${pc.deviceToken}")
+                    .post(multipart)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Upload failed (HTTP ${resp.code})")
+                    val o = JSONObject(text)
+                    UploadResult(
+                        filename = o.optString("filename", filename),
+                        bytes = o.optLong("bytes", bytes.size.toLong()),
+                        sha256 = o.optString("sha256")
+                    )
+                }
+            }
+        } finally {
+            shutdownTempClient(client)
+        }
+    }
+
+    suspend fun checkCameraBackupHashes(
+        pc: PairedPc,
+        activeIp: String,
+        hashes: List<String>
+    ): Result<Set<String>> = withContext(Dispatchers.IO) {
+        val client = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 5000L, readTimeoutMs = 15_000L)
+        try {
+            runCatching {
+                val arr = org.json.JSONArray()
+                hashes.forEach { arr.put(it) }
+                val payload = JSONObject().put("hashes", arr).toString()
+                val req = Request.Builder()
+                    .url("https://$activeIp:${pc.port}/api/backup/camera/check")
+                    .header("Authorization", "Bearer ${pc.deviceToken}")
+                    .post(payload.toRequestBody(JSON_MEDIA))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Backup check HTTP ${resp.code}")
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val needed = obj.optJSONArray("needed") ?: return@use emptySet()
+                    val out = HashSet<String>()
+                    for (i in 0 until needed.length()) {
+                        val h = needed.optString(i)
+                        if (h.isNotBlank()) out.add(h.lowercase())
+                    }
+                    out
+                }
+            }
+        } finally {
+            shutdownTempClient(client)
+        }
+    }
+
+    suspend fun uploadCameraBackupUri(
+        pc: PairedPc,
+        activeIp: String,
+        resolver: ContentResolver,
+        uri: Uri,
+        displayName: String,
+        sha256: String,
+        mediaId: String,
+        takenAtMs: Long
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val client = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 5000L, writeTimeoutMs = 60_000L)
+        try {
+            runCatching {
+                val mime = resolver.getType(uri) ?: "image/jpeg"
+                val streamBody = object : RequestBody() {
+                    override fun contentType() = mime.toMediaType()
+                    override fun writeTo(sink: BufferedSink) {
+                        resolver.openInputStream(uri)?.use { input ->
+                            sink.writeAll(input.source())
+                        } ?: error("Cannot open photo")
+                    }
+                }
+                val multipart = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart("file", displayName, streamBody)
+                    .build()
+                val url = "https://$activeIp:${pc.port}/api/backup/camera/upload?media_id=$mediaId&taken_ms=$takenAtMs&sha256=$sha256"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${pc.deviceToken}")
+                    .post(multipart)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("Backup upload HTTP ${resp.code}")
+                    JSONObject(text).optInt("total_backed_up", 0)
+                }
+            }
+        } finally {
+            shutdownTempClient(client)
+        }
+    }
+
     suspend fun listOutgoingFiles(pc: PairedPc, activeIp: String): Result<List<PcFileEntry>> =
         withContext(Dispatchers.IO) {
             val client = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 3000L)
@@ -261,7 +375,8 @@ object RustLinkClient {
                 val jsonMedia = "application/json; charset=utf-8".toMediaType()
                 val binMedia = "application/octet-stream".toMediaType()
 
-                // 1. Init or resume server-side partial state
+                // 1. Init or resume server-side hidden indexed chunk store (default 16 MiB chunks)
+                val preferredChunkSize = 16 * 1024 * 1024
                 val initReq = Request.Builder()
                     .url("https://$activeIp:${pc.port}/api/transfers/upload/init")
                     .header("Authorization", "Bearer ${pc.deviceToken}")
@@ -270,37 +385,44 @@ object RustLinkClient {
                             .put("transfer_id", transferId)
                             .put("filename", displayName)
                             .put("total_bytes", totalBytes)
+                            .put("chunk_size", preferredChunkSize)
                             .toString()
                             .toRequestBody(jsonMedia)
                     )
                     .build()
-                val (serverOffset, chunkSize) = client.newCall(initReq).execute().use { resp ->
+                val initInfo = client.newCall(initReq).execute().use { resp ->
                     val text = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) error("Upload init failed (HTTP ${resp.code})")
                     val o = JSONObject(text)
-                    o.optLong("offset", 0L) to o.optInt("chunk_size", 4 * 1024 * 1024).coerceIn(64 * 1024, 8 * 1024 * 1024)
-                }
-
-                var offset = serverOffset.coerceIn(0L, totalBytes)
-                var sentSinceStart = 0L
-                val startedMs = System.currentTimeMillis()
-                onProgress(offset, totalBytes, 0L)
-
-                resolver.openInputStream(uri)?.use { input ->
-                    // Skip bytes already saved on server when resuming.
-                    var skipped = 0L
-                    while (skipped < offset) {
-                        val n = input.skip(offset - skipped)
-                        if (n <= 0L) {
-                            if (input.read() < 0) break
-                            skipped += 1L
-                        } else {
-                            skipped += n
+                    val chunkSz = o.optInt("chunk_size", preferredChunkSize).coerceIn(64 * 1024, 32 * 1024 * 1024)
+                    val totalChunks = o.optLong(
+                        "total_chunks",
+                        if (totalBytes == 0L) 0L else ((totalBytes + chunkSz - 1) / chunkSz)
+                    )
+                    val recSet = HashSet<Long>()
+                    val recArr = o.optJSONArray("received_chunks")
+                    if (recArr != null) {
+                        for (i in 0 until recArr.length()) {
+                            recSet.add(recArr.optLong(i))
                         }
                     }
+                    val bytesDone = o.optLong("bytes_received", 0L).coerceIn(0L, totalBytes)
+                    Triple(chunkSz, totalChunks, recSet to bytesDone)
+                }
 
+                val chunkSize = initInfo.first
+                val totalChunks = initInfo.second
+                val receivedChunks = initInfo.third.first
+                var bytesConfirmed = initInfo.third.second
+                var sentSinceStart = 0L
+                val startedMs = System.currentTimeMillis()
+                onProgress(bytesConfirmed, totalBytes, 0L)
+
+                resolver.openInputStream(uri)?.use { input ->
                     val buf = ByteArray(chunkSize)
-                    while (offset < totalBytes) {
+                    var chunkIndex = 0L
+                    var offset = 0L
+                    while (chunkIndex < totalChunks && offset < totalBytes) {
                         if (isCanceled()) {
                             runCatching { cancelResumableUpload(pc, activeIp, transferId) }
                             throw TransferCanceledException()
@@ -308,24 +430,41 @@ object RustLinkClient {
                         if (isPaused()) {
                             throw TransferPausedException()
                         }
+                        val expectedLen = (totalBytes - offset).coerceAtMost(chunkSize.toLong()).toInt()
+                        if (receivedChunks.contains(chunkIndex)) {
+                            // Already verified and stored inside PC's hidden chunk folder — skip safely.
+                            var skipped = 0L
+                            while (skipped < expectedLen) {
+                                val n = input.skip(expectedLen - skipped)
+                                if (n <= 0L) {
+                                    if (input.read() < 0) break
+                                    skipped += 1L
+                                } else {
+                                    skipped += n
+                                }
+                            }
+                            offset += expectedLen
+                            chunkIndex += 1L
+                            continue
+                        }
                         var filled = 0
-                        while (filled < chunkSize && offset + filled < totalBytes) {
-                            val r = input.read(buf, filled, (chunkSize - filled).coerceAtMost((totalBytes - offset - filled).toInt()))
+                        while (filled < expectedLen) {
+                            val r = input.read(buf, filled, expectedLen - filled)
                             if (r <= 0) break
                             filled += r
                         }
-                        if (filled <= 0) break
-                        val chunkBytes = if (filled == buf.size) buf else buf.copyOf(filled)
-                        val chunkSha = MessageDigest.getInstance("SHA-256").digest(chunkBytes)
-                            .joinToString("") { "%02x".format(it) }
+                        if (filled != expectedLen) error("Unexpected EOF reading chunk $chunkIndex ($filled/$expectedLen B)")
+                        val md = MessageDigest.getInstance("SHA-256")
+                        md.update(buf, 0, filled)
+                        val chunkSha = md.digest().joinToString("") { "%02x".format(it) }
                         val elapsedSec = ((System.currentTimeMillis() - startedMs).coerceAtLeast(100L)) / 1000.0
                         val speedHint = ((sentSinceStart + filled) / elapsedSec).toLong()
 
                         val chunkReq = Request.Builder()
-                            .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/chunk?offset=$offset&speed_bps=$speedHint")
+                            .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/chunk?index=$chunkIndex&total_chunks=$totalChunks&speed_bps=$speedHint")
                             .header("Authorization", "Bearer ${pc.deviceToken}")
                             .header("X-Chunk-SHA256", chunkSha)
-                            .post(chunkBytes.toRequestBody(binMedia))
+                            .post(buf.toRequestBody(binMedia, 0, filled))
                             .build()
 
                         var attempt = 0
@@ -336,21 +475,25 @@ object RustLinkClient {
                                 val text = resp.body?.string().orEmpty()
                                 when {
                                     resp.isSuccessful -> {
-                                        val nextOff = JSONObject(text).optLong("offset", offset + filled)
-                                        sentSinceStart += (nextOff - offset).coerceAtLeast(0L)
-                                        offset = nextOff
+                                        val nextBytes = JSONObject(text).optLong("bytes_received", bytesConfirmed + filled)
+                                        sentSinceStart += filled
+                                        bytesConfirmed = nextBytes.coerceIn(0L, totalBytes)
                                         chunkOk = true
                                     }
-                                    resp.code == 409 -> {
-                                        val serverOff = runCatching { JSONObject(text).optLong("offset", offset) }.getOrDefault(offset)
-                                        error("Server offset mismatch at $serverOff — tap Resume to resync")
+                                    resp.code == 422 && attempt < 3 -> {
+                                        // Retry chunk automatically on checksum mismatch
                                     }
-                                    attempt >= 3 -> error("Chunk failed (HTTP ${resp.code})")
+                                    resp.code == 409 -> {
+                                        error("Chunk manifest mismatch at chunk $chunkIndex — tap Resume to resync")
+                                    }
+                                    attempt >= 3 -> error("Chunk $chunkIndex failed (HTTP ${resp.code})")
                                 }
                             }
                         }
+                        offset += expectedLen
+                        chunkIndex += 1L
                         val elapsedNow = ((System.currentTimeMillis() - startedMs).coerceAtLeast(100L)) / 1000.0
-                        onProgress(offset, totalBytes, (sentSinceStart / elapsedNow).toLong())
+                        onProgress(bytesConfirmed, totalBytes, (sentSinceStart / elapsedNow).toLong())
                     }
                 } ?: error("Cannot open selected file")
 
@@ -360,21 +503,26 @@ object RustLinkClient {
                 }
                 if (isPaused()) throw TransferPausedException()
 
-                // 3. Complete & verify final SHA-256 on PC
-                val doneReq = Request.Builder()
-                    .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/complete")
-                    .header("Authorization", "Bearer ${pc.deviceToken}")
-                    .post("".toRequestBody(jsonMedia))
-                    .build()
-                client.newCall(doneReq).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) error("Finalize failed (HTTP ${resp.code})")
-                    val o = JSONObject(text)
-                    UploadResult(
-                        filename = o.optString("filename", displayName),
-                        bytes = o.optLong("bytes", totalBytes),
-                        sha256 = o.optString("sha256")
-                    )
+                // 3. Verify every chunk on PC, combine sequentially into final file, and delete hidden chunk dir
+                val completeClient = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 5000L, writeTimeoutMs = 30_000L, readTimeoutMs = 300_000L)
+                try {
+                    val doneReq = Request.Builder()
+                        .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/complete")
+                        .header("Authorization", "Bearer ${pc.deviceToken}")
+                        .post("".toRequestBody(jsonMedia))
+                        .build()
+                    completeClient.newCall(doneReq).execute().use { resp ->
+                        val text = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) error("Finalize failed (HTTP ${resp.code})")
+                        val o = JSONObject(text)
+                        UploadResult(
+                            filename = o.optString("filename", displayName),
+                            bytes = o.optLong("bytes", totalBytes),
+                            sha256 = o.optString("sha256")
+                        )
+                    }
+                } finally {
+                    shutdownTempClient(completeClient)
                 }
             }
         } finally {

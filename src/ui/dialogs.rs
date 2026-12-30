@@ -32,6 +32,7 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool, p: Palette)
                 ("Ctrl + Shift + D", "Do not disturb on/off"),
                 ("Ctrl + Shift + V", "Cycle Volume / Vibrate / Silent"),
                 ("Ctrl + Shift + A", "Audio player on/off"),
+                ("Ctrl + Shift + S", "Capture phone screenshot"),
                 ("Ctrl + H", "Share / Send file"),
                 ("Esc", "Close active dialog or lightbox"),
             ];
@@ -40,12 +41,18 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool, p: Palette)
                     egui::Frame::new()
                         .fill(p.bg_surface)
                         .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(5))
+                        .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
-                            ui.set_min_width(120.0);
-                            ui.label(RichText::new(k).size(12.0).strong().color(p.accent));
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(118.0, 18.0),
+                                Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    ui.label(RichText::new(k).size(12.0).strong().color(p.accent));
+                                },
+                            );
                         });
+                    ui.add_space(4.0);
                     ui.label(RichText::new(desc).size(12.5).color(p.text_primary));
                 });
                 ui.add_space(4.0);
@@ -57,6 +64,8 @@ pub fn render_shortcuts_dialog(ctx: &egui::Context, open: &mut bool, p: Palette)
 pub struct FileTransferActions {
     pub queued_files: Vec<(FileTransferItem, String)>,
     pub errors: Vec<String>,
+    pub open_guest_share: bool,
+    pub open_phone_files: bool,
 }
 
 fn same_canonical_path(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -161,6 +170,8 @@ pub fn render_file_transfer_window(
     let mut actions = FileTransferActions {
         queued_files: Vec::new(),
         errors: Vec::new(),
+        open_guest_share: false,
+        open_phone_files: false,
     };
     if !*open {
         return actions;
@@ -180,7 +191,7 @@ pub fn render_file_transfer_window(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if secondary_button(ui, format!("{}  Select files to send", if has_icons { icons::UPLOAD } else { "↑" }), p).clicked() {
+                if crate::theme::secondary_icon_button(ui, icons::UPLOAD, "↑", "Select files to send", has_icons, p).clicked() {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                         for path in files {
                             match stage_outgoing_file(&settings.file_transfer_folder, &path) {
@@ -193,9 +204,21 @@ pub fn render_file_transfer_window(
                         }
                     }
                 }
-                if secondary_button(ui, format!("{}  Open folder", if has_icons { icons::FOLDER } else { "Dir" }), p).clicked() {
+                if crate::theme::secondary_icon_button(ui, icons::FOLDER, "Dir", "Open folder", has_icons, p).clicked() {
                     let _ = std::fs::create_dir_all(&settings.file_transfer_folder);
                     platform::open_path_or_url(&settings.file_transfer_folder);
+                }
+                if secondary_button(ui, "Guest link", p)
+                    .on_hover_text("Create a temporary Wi-Fi QR/URL so anyone without RustLink can share files")
+                    .clicked()
+                {
+                    actions.open_guest_share = true;
+                }
+                if secondary_button(ui, "Phone files", p)
+                    .on_hover_text("Browse Downloads, DCIM, Pictures, Documents & Music on your phone")
+                    .clicked()
+                {
+                    actions.open_phone_files = true;
                 }
             });
             ui.add_space(12.0);
@@ -721,4 +744,365 @@ pub fn render_toasts(
         toasts.remove(i);
     }
     copied_action
+}
+
+// ============================================================================
+// #1 — Guest "Web Send" Modal (Temporary LAN URL + QR Code)
+// ============================================================================
+pub struct GuestShareUiActions {
+    pub start: bool,
+    pub stop: bool,
+    pub add_files: Vec<std::path::PathBuf>,
+    pub remove_file_id: Option<String>,
+    pub toggle_allow_upload: Option<bool>,
+    pub copy_url: Option<String>,
+}
+
+pub fn render_guest_share_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    status: &crate::guest_share::GuestSessionStatus,
+    host_ip: &str,
+    duration_mins: &mut i64,
+    allow_upload: &mut bool,
+    p: Palette,
+) -> GuestShareUiActions {
+    let mut act = GuestShareUiActions {
+        start: false,
+        stop: false,
+        add_files: Vec::new(),
+        remove_file_id: None,
+        toggle_allow_upload: None,
+        copy_url: None,
+    };
+    if !*open {
+        return act;
+    }
+    let mut is_open = *open;
+    egui::Window::new("Guest Web Send")
+        .open(&mut is_open)
+        .collapsible(false)
+        .resizable(false)
+        .fade_in(false)
+        .frame(crate::theme::modal_frame(p))
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(470.0)
+        .show(ctx, |ui| {
+            ui.set_width(436.0);
+            ui.label(
+                RichText::new("Share files over local Wi-Fi with any phone, iPad, Mac, or PC — no app install needed.")
+                    .size(12.5)
+                    .color(p.text_secondary),
+            );
+            ui.add_space(10.0);
+
+            if let Some(ref err) = status.error {
+                ui.label(RichText::new(err).size(12.0).color(p.danger));
+                ui.add_space(6.0);
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(semibold("Link expiry:", 12.5, p.text_primary));
+                for (mins, lbl) in [(15i64, "15 min"), (30, "30 min"), (60, "1 hr")] {
+                    if ui.selectable_label(*duration_mins == mins, lbl).clicked() {
+                        *duration_mins = mins;
+                    }
+                }
+            });
+            let mut ul = *allow_upload;
+            if ui.checkbox(&mut ul, "Allow guest browser to upload files to Downloads\\RustLink\\Guest").changed() {
+                *allow_upload = ul;
+                act.toggle_allow_upload = Some(ul);
+            }
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if status.active {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("Stop link").strong().color(Color32::WHITE))
+                                .fill(p.danger)
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(egui::vec2(96.0, 32.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        act.stop = true;
+                    }
+                } else if primary_button(ui, "Start guest link", p).clicked() {
+                    act.start = true;
+                }
+                if secondary_button(ui, "+ Add files", p).clicked()
+                    && let Some(picked) = rfd::FileDialog::new().pick_files()
+                {
+                    act.add_files = picked;
+                }
+            });
+
+            if status.active {
+                let url = status.url(host_ip);
+                let rem = status.remaining_secs();
+                ui.add_space(10.0);
+                card_frame(p).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        // Crisp QR rendered directly on canvas using existing qrcode crate
+                        if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+                            let width = code.width();
+                            let module = (132.0 / (width as f32 + 4.0)).max(2.0);
+                            let total = module * (width as f32 + 4.0);
+                            let (qr_r, _) = ui.allocate_exact_size(egui::vec2(total, total), egui::Sense::hover());
+                            ui.painter().rect_filled(qr_r, CornerRadius::same(8), Color32::WHITE);
+                            for y in 0..width {
+                                for x in 0..width {
+                                    if code[(x, y)] == qrcode::Color::Dark {
+                                        let mr = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                qr_r.left() + (x as f32 + 2.0) * module,
+                                                qr_r.top() + (y as f32 + 2.0) * module,
+                                            ),
+                                            egui::vec2(module + 0.3, module + 0.3),
+                                        );
+                                        ui.painter().rect_filled(mr, CornerRadius::ZERO, Color32::BLACK);
+                                    }
+                                }
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.label(semibold(format!("Live • expires in {}m {:02}s", rem / 60, rem % 60), 12.5, p.success));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(&url).size(11.5).monospace().color(p.text_primary));
+                            ui.add_space(6.0);
+                            if secondary_button(ui, "Copy link", p).clicked() {
+                                act.copy_url = Some(url.clone());
+                            }
+                            if status.uploaded_count > 0 {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(format!("{} file(s) received from guest", status.uploaded_count)).size(11.5).color(p.accent));
+                            }
+                        });
+                    });
+                });
+            }
+
+            ui.add_space(10.0);
+            ui.label(semibold(format!("Shared PC files ({})", status.files.len()), 12.5, p.text_primary));
+            if status.files.is_empty() {
+                ui.label(RichText::new("No files added yet — guests can still upload if enabled.").size(12.0).color(p.text_muted));
+            } else {
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    for f in &status.files {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&f.filename).size(12.5).color(p.text_primary));
+                            ui.label(RichText::new(format_bytes(f.size_bytes)).size(11.5).color(p.text_secondary));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_button(ui, "Remove", p)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    act.remove_file_id = Some(f.id.clone());
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+        });
+    *open = is_open;
+    act
+}
+
+// ============================================================================
+// #3 — Remote Phone File Browser Modal (MediaStore)
+// ============================================================================
+pub struct PhoneBrowserState {
+    pub folder: String,
+    pub search: String,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub files: Vec<crate::server::PhoneFileEntry>,
+    pub confirm_delete_uri: Option<String>,
+}
+
+impl Default for PhoneBrowserState {
+    fn default() -> Self {
+        Self {
+            folder: "downloads".into(),
+            search: String::new(),
+            loading: false,
+            error: None,
+            files: Vec::new(),
+            confirm_delete_uri: None,
+        }
+    }
+}
+
+pub struct PhoneBrowserActions {
+    pub refresh_folder: Option<String>,
+    pub download: Option<crate::server::PhoneFileEntry>,
+    pub delete: Option<(String, String)>,
+}
+
+pub fn render_phone_files_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    st: &mut PhoneBrowserState,
+    p: Palette,
+) -> PhoneBrowserActions {
+    let mut act = PhoneBrowserActions {
+        refresh_folder: None,
+        download: None,
+        delete: None,
+    };
+    if !*open {
+        return act;
+    }
+    let mut is_open = *open;
+    egui::Window::new("Phone files")
+        .open(&mut is_open)
+        .collapsible(false)
+        .resizable(true)
+        .fade_in(false)
+        .frame(crate::theme::modal_frame(p))
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_size([620.0, 460.0])
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (key, lbl) in [
+                    ("downloads", "Downloads"),
+                    ("dcim", "DCIM"),
+                    ("pictures", "Pictures"),
+                    ("documents", "Documents"),
+                    ("music", "Music"),
+                ] {
+                    if ui.selectable_label(st.folder == key, lbl).clicked() && st.folder != key {
+                        st.folder = key.to_string();
+                        st.loading = true;
+                        st.error = None;
+                        st.confirm_delete_uri = None;
+                        act.refresh_folder = Some(key.to_string());
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_button(ui, "Refresh", p).clicked() {
+                        st.loading = true;
+                        st.error = None;
+                        act.refresh_folder = Some(st.folder.clone());
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            crate::theme::search_input(ui, &mut st.search, "Filter files by name…", p);
+            ui.add_space(6.0);
+            if let Some(ref err) = st.error {
+                ui.label(RichText::new(err).size(12.0).color(p.danger));
+                ui.add_space(4.0);
+            }
+            if st.loading {
+                ui.label(RichText::new("Loading files from phone…").size(12.5).color(p.text_secondary));
+            } else if st.files.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(semibold("No files found in this folder", 13.5, p.text_primary));
+                    ui.label(RichText::new("Make sure your phone is connected and has media/storage permissions granted.").size(12.0).color(p.text_secondary));
+                });
+            } else {
+                let q = st.search.trim().to_ascii_lowercase();
+                egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                    for f in &st.files {
+                        if !q.is_empty() && !f.name.to_ascii_lowercase().contains(&q) {
+                            continue;
+                        }
+                        card_frame(p).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let total_w = ui.available_width();
+                            let btns_w = if st.confirm_delete_uri.as_deref() == Some(&f.uri) {
+                                156.0
+                            } else {
+                                162.0
+                            };
+                            let left_w = (total_w - btns_w - 10.0).max(80.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(left_w, 36.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(left_w);
+                                        ui.add(
+                                            egui::Label::new(semibold(&f.name, 12.5, p.text_primary))
+                                                .truncate(),
+                                        );
+                                        let dt = if f.modified_ms > 0 {
+                                            chrono::DateTime::from_timestamp_millis(f.modified_ms)
+                                                .map(|d| d.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+                                                .unwrap_or_default()
+                                        } else {
+                                            String::new()
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{}  •  {}", format_bytes(f.size_bytes), dt))
+                                                    .size(11.0)
+                                                    .color(p.text_secondary),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if st.confirm_delete_uri.as_deref() == Some(&f.uri) {
+                                        if secondary_button(ui, "Cancel", p)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            st.confirm_delete_uri = None;
+                                        }
+                                        let confirm_btn = egui::Button::new(semibold("Confirm", 13.0, Color32::WHITE))
+                                            .fill(p.danger)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(egui::vec2(0.0, crate::theme::CONTROL_H));
+                                        let c_resp = ui
+                                            .add(confirm_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        c_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Confirm delete"));
+                                        if c_resp.clicked() {
+                                            act.delete = Some((f.uri.clone(), f.name.clone()));
+                                            st.confirm_delete_uri = None;
+                                        }
+                                    } else {
+                                        let del_btn = egui::Button::new(semibold("Delete", 13.0, p.danger))
+                                            .fill(p.bg_card)
+                                            .stroke(Stroke::new(1.0, p.border))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(egui::vec2(0.0, crate::theme::CONTROL_H));
+                                        let d_resp = ui
+                                            .add(del_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        d_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Delete file"));
+                                        if d_resp.clicked() {
+                                            st.confirm_delete_uri = Some(f.uri.clone());
+                                        }
+                                        if secondary_button(ui, "Download", p)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            act.download = Some(f.clone());
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            }
+        });
+    *open = is_open;
+    act
 }

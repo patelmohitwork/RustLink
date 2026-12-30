@@ -3,7 +3,7 @@ use crate::icons::{self, icon_text};
 use crate::settings::AppSettings;
 use crate::state::{AppData, AppSort};
 use crate::theme::{
-    blend, card_frame, heading, primary_button, search_input_sized, secondary_button,
+    blend, card_frame, heading, search_input_sized, secondary_button,
     semibold, sort_combo, Palette, CONTROL_H,
 };
 use egui::{
@@ -119,7 +119,7 @@ pub fn render_apps(
                 ui.label(heading("Apps", 24.0, p.text_primary));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if secondary_button(ui, format!("{}  Send files", if has_icons { icons::UPLOAD } else { "↑" }), p).clicked() {
+                    if crate::theme::secondary_icon_button(ui, icons::UPLOAD, "↑", "Send files", has_icons, p).clicked() {
                         actions.open_file_transfer = true;
                     }
                     search_input_sized(ui, &mut st.search_query, "Search apps...", 200.0, p);
@@ -162,14 +162,21 @@ pub fn render_apps(
                                     Color32::WHITE,
                                 );
                             } else {
+                                let (tile_lbl, tile_col) = match cast_state {
+                                    crate::server::CastState::Live { .. } => ("Live", p.success),
+                                    crate::server::CastState::Paused { .. } => ("Paused", p.warning),
+                                    crate::server::CastState::Requesting { .. } => ("Wait…", p.accent),
+                                    crate::server::CastState::Error { .. } => ("Error", p.danger),
+                                    crate::server::CastState::Stopped => ("Idle", p.text_secondary),
+                                };
                                 let ig = ui.painter().layout_no_wrap(
                                     if has_icons { icons::MOBILE.into() } else { "M".into() },
                                     egui::FontId::new(18.0, egui::FontFamily::Name("icons".into())),
                                     p.accent,
                                 );
                                 ui.painter().galley(rect.center() - ig.size() * 0.5 - egui::vec2(0.0, 8.0), ig, p.accent);
-                                let lg = ui.painter().layout_no_wrap("Live".into(), egui::FontId::proportional(11.0), p.text_secondary);
-                                ui.painter().galley(rect.center() - lg.size() * 0.5 + egui::vec2(0.0, 12.0), lg, p.text_secondary);
+                                let lg = ui.painter().layout_no_wrap(tile_lbl.into(), egui::FontId::proportional(11.0), tile_col);
+                                ui.painter().galley(rect.center() - lg.size() * 0.5 + egui::vec2(0.0, 12.0), lg, tile_col);
                             }
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 actions.open_control_window = true;
@@ -227,19 +234,20 @@ pub fn render_apps(
                                             actions.cancel_screen_cast = true;
                                         }
                                     } else {
-                                        let primary_lbl = if matches!(cast_state, crate::server::CastState::Error { .. }) {
-                                            format!("{}  Retry cast", if has_icons { icons::REFRESH } else { "↻" })
+                                        let is_retry = matches!(cast_state, crate::server::CastState::Error { .. });
+                                        let clicked = if is_retry {
+                                            crate::theme::primary_icon_button(ui, icons::REFRESH, "↻", "Retry cast", has_icons, p).clicked()
                                         } else {
-                                            format!("{}  Ask phone to cast", if has_icons { icons::MOBILE } else { "" })
+                                            crate::theme::primary_icon_button(ui, icons::MOBILE, "", "Ask phone to cast", has_icons, p).clicked()
                                         };
-                                        if primary_button(ui, primary_lbl, p).clicked() {
+                                        if clicked {
                                             actions.request_screen_cast = true;
                                         }
                                     }
                                     if secondary_button(ui, "Open control screen", p).clicked() {
                                         actions.open_control_window = true;
                                     }
-                                    if secondary_button(ui, format!("{} Refresh preview", if has_icons { icons::REFRESH } else { "↻" }), p).clicked() {
+                                    if crate::theme::secondary_icon_button(ui, icons::REFRESH, "↻", "Refresh preview", has_icons, p).clicked() {
                                         actions.refresh_adb_screen = true;
                                     }
                                 });

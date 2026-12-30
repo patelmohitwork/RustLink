@@ -66,6 +66,11 @@ object EndpointProber {
             .distinctBy { it.ip }
             .sortedWith(compareBy({ it.kind.priority }, { it.ip }))
             .toMutableList()
+        // #28 USB Direct Mode: probe 127.0.0.1 first (fast 350ms timeout) so `adb reverse`
+        // works instantaneously with zero Wi-Fi when plugged in via USB.
+        if (ordered.none { it.ip == "127.0.0.1" }) {
+            ordered.add(0, NetworkEndpoint(EndpointKind.LAN, "USB Direct", "127.0.0.1"))
+        }
         val states = ordered.map { ProbeResultRow(it, "pending") }.toMutableList()
         onProgress(states.toList())
 
@@ -149,9 +154,10 @@ object EndpointProber {
         for (i in startIdx until ordered.size) {
             val ep = ordered[i]
             triedIps.add(ep.ip)
-            val timeoutMs = when (ep.kind) {
-                EndpointKind.LAN, EndpointKind.WIFI -> 1600L
-                EndpointKind.TAILSCALE, EndpointKind.VPN, EndpointKind.OTHER -> 2600L
+            val timeoutMs = when {
+                ep.ip == "127.0.0.1" -> 350L
+                ep.kind == EndpointKind.LAN || ep.kind == EndpointKind.WIFI -> 1600L
+                else -> 2600L
             }
             states[i] = ProbeResultRow(ep, "checking")
             onProgress(states.toList())

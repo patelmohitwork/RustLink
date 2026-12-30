@@ -42,6 +42,7 @@ struct ControlRenderState {
     last_input_debug: Option<(String, Instant)>,
     scroll_accum: f32,
     scroll_last_sent: Option<Instant>,
+    remote_text_draft: String,
 }
 
 impl ControlWindowShared {
@@ -198,6 +199,41 @@ impl ControlWindowShared {
             return Some(msg);
         }
         None
+    }
+
+    pub fn send_notification(&self, text: String) -> Result<(), String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("Enter text first.".into());
+        }
+        let srv = self
+            .server_handle
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "Server is not ready yet.".to_string())?;
+        if srv.send_command(DesktopCommand::SendNotification {
+            text: trimmed.to_string(),
+        }) {
+            Ok(())
+        } else {
+            Err("Phone is offline.".into())
+        }
+    }
+
+    pub fn request_screenshot(&self) -> Result<(), String> {
+        let srv = self
+            .server_handle
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "Server is not ready yet.".to_string())?;
+        let req_id = Uuid::new_v4().simple().to_string()[..10].to_string();
+        if srv.send_command(DesktopCommand::TakeScreenshot { req_id }) {
+            Ok(())
+        } else {
+            Err("Phone is offline.".into())
+        }
     }
 
     pub fn current_cast_state(&self) -> (CastState, String) {
@@ -587,10 +623,35 @@ fn render_control_window(ui: &mut Ui, shared: &ControlWindowShared) {
                 ) {
                     shared.toggle_pause();
                 }
+                right_edge = pp_r.left() - 6.0;
+            }
+            // One-click Phone Screenshot -> PC (#17)
+            let shot_r = egui::Rect::from_min_size(
+                egui::pos2(right_edge - 48.0, top_rect.center().y - 13.0),
+                egui::vec2(48.0, 26.0),
+            );
+            if top_pill_btn(
+                ui,
+                shot_r,
+                "ctrl_take_screenshot",
+                "Shot",
+                p.bg_card,
+                p.text_primary,
+                p.border,
+                "Capture phone screenshot to PC & clipboard (Ctrl+Shift+S)",
+            ) {
+                match shared.request_screenshot() {
+                    Ok(()) => {
+                        rs.last_input_debug = Some(("Shot requested".into(), Instant::now()));
+                    }
+                    Err(err) => {
+                        rs.last_input_debug = Some((err, Instant::now()));
+                    }
+                }
             }
 
-            // Live phone screen canvas (floating bottom bar overlays bottom cleanly!)
-            let nav_reserve = 56.0;
+            // Live phone screen canvas (floating bottom bar + Remote Write bar overlay cleanly)
+            let nav_reserve = if has_input && control_on { 96.0 } else { 56.0 };
             let screen_bounds = egui::Rect::from_min_max(
                 egui::pos2(frame_rect.left() + 8.0, top_rect.bottom() + 8.0),
                 egui::pos2(frame_rect.right() - 8.0, frame_rect.bottom() - nav_reserve - 6.0),
@@ -942,6 +1003,62 @@ fn render_control_window(ui: &mut Ui, shared: &ControlWindowShared) {
                 }
             }
 
+            // --- SEND TEXT AS PHONE NOTIFICATION BAR ---
+            if has_input && control_on {
+                let bar_w = (frame_rect.width() - 28.0).clamp(240.0, 440.0);
+                let bar_rect = egui::Rect::from_center_size(
+                    egui::pos2(frame_rect.center().x, frame_rect.bottom() - 74.0),
+                    egui::vec2(bar_w, 34.0),
+                );
+                ui.painter().rect(
+                    bar_rect,
+                    CornerRadius::same(10),
+                    float_bg,
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                );
+                let inner = bar_rect.shrink2(egui::vec2(8.0, 3.0));
+                let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                bar_ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let edit_w = (ui.available_width() - 60.0).max(100.0);
+                    let resp = ui.add_sized(
+                        egui::vec2(edit_w, 26.0),
+                        egui::TextEdit::singleline(&mut rs.remote_text_draft)
+                            .hint_text("Send text as phone notification…")
+                            .frame(egui::Frame::NONE)
+                            .text_color(p.text_primary)
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    let enter_pressed = resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
+                    let send_clicked = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Send").size(12.0).strong().color(p.text_on_accent))
+                                .fill(p.accent)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(egui::vec2(52.0, 26.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Send this text to your phone as a notification (tap on phone to copy)")
+                        .clicked();
+                    if (enter_pressed || send_clicked) && !rs.remote_text_draft.trim().is_empty() {
+                        let txt = std::mem::take(&mut rs.remote_text_draft);
+                        match shared.send_notification(txt) {
+                            Ok(()) => {
+                                rs.last_input_debug = Some(("Notification sent".into(), Instant::now()));
+                            }
+                            Err(e) => {
+                                rs.last_input_debug = Some((e, Instant::now()));
+                            }
+                        }
+                        if enter_pressed {
+                            resp.request_focus();
+                        }
+                    }
+                });
+            }
+
             // --- FLOATING BOTTOM NAVIGATION PILL: □ (Recents)  ○ (Home)  ◁ (Back) ---
             let nav_w = (frame_rect.width() - 28.0).clamp(210.0, 316.0);
             let nav_rect = egui::Rect::from_center_size(
@@ -989,39 +1106,6 @@ fn render_control_window(ui: &mut Ui, shared: &ControlWindowShared) {
             }, fg_icon) {
                 shared.send_input(AdbInputCmd::KeyEvent { keycode: 4 });
             }
-
-            // Forward keyboard events when Control screen window is focused
-            if has_input && control_on && !cast_paused {
-                let events = ctx.input(|i| i.events.clone());
-                for ev in events {
-                    match ev {
-                        egui::Event::Text(t) if !t.is_empty() => {
-                            shared.send_input(AdbInputCmd::Text { text: t });
-                        }
-                        egui::Event::Key { key, pressed: true, modifiers, .. }
-                            if !modifiers.ctrl && !modifiers.alt && !modifiers.command =>
-                        {
-                            let kc = match key {
-                                Key::Enter => Some(66),
-                                Key::Backspace => Some(67),
-                                Key::Delete => Some(112),
-                                Key::Tab => Some(61),
-                                Key::Escape => Some(4),
-                                Key::ArrowUp => Some(19),
-                                Key::ArrowDown => Some(20),
-                                Key::ArrowLeft => Some(21),
-                                Key::ArrowRight => Some(22),
-                                _ => None,
-                            };
-                            if let Some(keycode) = kc {
-                                shared.send_input(AdbInputCmd::KeyEvent { keycode });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
         });
 }
 

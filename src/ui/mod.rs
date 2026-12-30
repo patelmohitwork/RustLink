@@ -57,8 +57,21 @@ pub struct RustLinkApp {
     pub pairing: PairingSession,
     pub show_shortcuts: bool,
     pub show_file_transfer: bool,
+    pub show_guest_share: bool,
+    pub show_phone_files: bool,
     pub show_browser_history: bool,
     pub show_clipboard_pool: bool,
+    guest_share: crate::guest_share::GuestShareController,
+    guest_duration_mins: i64,
+    guest_allow_upload: bool,
+    phone_browser: dialogs::PhoneBrowserState,
+    backup_passphrase: String,
+    backup_status: String,
+    backup_preview: Option<(PathBuf, crate::backup::BackupPreview)>,
+    camera_backup_count: usize,
+    camera_backup_status: String,
+    usb_direct_active: Option<String>,
+    tx_to_ui: mpsc::UnboundedSender<ServerEvent>,
     pub active_call: Option<ActiveCall>,
     pub ring_pc_alert: Option<(String, Instant)>,
     pub toasts: Vec<ToastBanner>,
@@ -91,6 +104,7 @@ pub struct RustLinkApp {
     last_clipboard_poll: Instant,
     clipboard_seeded_devices: HashSet<String>,
     last_banner_by_app: HashMap<String, DateTime<Local>>,
+    transfer_toasts: HashMap<String, (Instant, u8, u32)>,
     last_window_title: String,
     logo_tex: Option<egui::TextureHandle>,
     cached_window_icon: egui::IconData,
@@ -100,6 +114,9 @@ pub struct RustLinkApp {
     allow_quit: bool,
     pending_initial_hide: bool,
     shown_bg_notice: bool,
+    win_toast_block_reason: Option<String>,
+    last_win_toast_check: Instant,
+    prev_win_focused: bool,
     bt_rfcomm_active: bool,
     bt_status_detail: String,
     update_rx: mpsc::UnboundedReceiver<Result<platform::UpdateCheckResult, String>>,
@@ -234,7 +251,7 @@ impl RustLinkApp {
         let cert_fingerprint_hex = tls_id.fingerprint_hex.clone();
         let cert_san_ips = tls_id.san_ips.clone();
 
-        let data = if is_capture {
+        let mut data = if is_capture {
             let sample_base = AppData::with_sample_data();
             let _ = db.seed_from_app_data(&sample_base);
             db.log_audit("app_start", "Capture mode initialized with sample encrypted DB");
@@ -263,6 +280,17 @@ impl RustLinkApp {
                 db.load_into_app_data(&base)
             }
         };
+        // Older mirrored notifications (pre-v0.3.2) stored a random UUID instead of Android's
+        // StatusBarNotification key (which contains `|`) and hardcoded supports_reply = true.
+        // Disable false Reply buttons on those legacy rows without losing history.
+        if !is_capture {
+            for n in &mut data.notifications {
+                if n.supports_reply && !n.id.contains('|') {
+                    n.supports_reply = false;
+                    let _ = db.save_notification(n);
+                }
+            }
+        }
 
         let capture = capture_dir.map(|dir| {
             let _ = std::fs::create_dir_all(&dir);
@@ -296,6 +324,7 @@ impl RustLinkApp {
         };
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let tx_to_ui = tx.clone();
         let bind_port = if is_capture { 0 } else { settings.server_port };
         let server_handle = spawn_companion_server(
             &rt,
@@ -313,7 +342,9 @@ impl RustLinkApp {
             cc.egui_ctx.clone(),
             Some(cast_sink),
         );
+        server_handle.update_camera_backup_dir(PathBuf::from(&settings.camera_backup_folder));
         control_shared.set_server_handle(server_handle.clone());
+        let camera_backup_count = db.camera_backup_count();
 
         let audit_count = db.audit_count();
         let recent_audit = db.recent_audit_entries(20);
@@ -353,8 +384,21 @@ impl RustLinkApp {
             pairing,
             show_shortcuts: false,
             show_file_transfer: false,
+            show_guest_share: false,
+            show_phone_files: false,
             show_browser_history: false,
             show_clipboard_pool: false,
+            guest_share: crate::guest_share::GuestShareController::default(),
+            guest_duration_mins: 30,
+            guest_allow_upload: true,
+            phone_browser: dialogs::PhoneBrowserState::default(),
+            backup_passphrase: String::new(),
+            backup_status: String::new(),
+            backup_preview: None,
+            camera_backup_count,
+            camera_backup_status: String::new(),
+            usb_direct_active: None,
+            tx_to_ui,
             active_call: None,
             ring_pc_alert: None,
             toasts: Vec::new(),
@@ -387,6 +431,7 @@ impl RustLinkApp {
             last_clipboard_poll: Instant::now(),
             clipboard_seeded_devices: HashSet::new(),
             last_banner_by_app: HashMap::new(),
+            transfer_toasts: HashMap::new(),
             last_window_title: String::new(),
             logo_tex: None,
             cached_window_icon: {
@@ -399,6 +444,14 @@ impl RustLinkApp {
             allow_quit: false,
             pending_initial_hide: start_background,
             shown_bg_notice: start_background,
+            win_toast_block_reason: if is_capture {
+                None
+            } else {
+                platform::ensure_windows_toast_registered();
+                platform::windows_toast_block_reason()
+            },
+            last_win_toast_check: Instant::now(),
+            prev_win_focused: true,
             bt_rfcomm_active: false,
             bt_status_detail: String::new(),
             update_rx,
@@ -438,6 +491,8 @@ impl RustLinkApp {
         self.pairing.open = false;
         self.show_shortcuts = false;
         self.show_file_transfer = false;
+        self.show_guest_share = false;
+        self.show_phone_files = false;
         self.show_browser_history = false;
         self.show_clipboard_pool = false;
         self.control_shared.open.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -672,10 +727,19 @@ impl RustLinkApp {
 
     fn trigger_adb_scan(&self) {
         let tx = self.adb_scan_tx.clone();
+        let usb_direct = self.settings.usb_direct_enabled;
+        let port = self.settings.server_port;
         std::thread::spawn(move || {
             let adb_path = adb::find_adb();
             let (devices, snapshot) = if let Some(ref p) = adb_path {
                 let devs = adb::list_devices(p);
+                if usb_direct {
+                    for s in &devs {
+                        if adb::is_usb_serial(s) {
+                            let _ = adb::ensure_adb_reverse(p, s, port);
+                        }
+                    }
+                }
                 let snap = devs.first().and_then(|s| adb::inspect_device(p, s));
                 (devs, snap)
             } else {
@@ -1008,6 +1072,13 @@ impl RustLinkApp {
                 crate::tray::TrayAction::OpenControlScreen => {
                     self.open_control_window(ctx);
                 }
+                crate::tray::TrayAction::TakeScreenshot => {
+                    if let Err(e) = self.control_shared.request_screenshot() {
+                        self.push_toast("Screenshot failed", e, "Screen");
+                    } else {
+                        self.push_toast("Screenshot requested", "Waiting for phone screenshot…", "Screen");
+                    }
+                }
                 crate::tray::TrayAction::ToggleStartup => {
                     let next = !self.settings.start_on_login;
                     self.settings.start_on_login = next;
@@ -1190,6 +1261,72 @@ impl RustLinkApp {
                             self.db.log_audit("cast_late_ignored", &format!("Ignored canceled/late cast request_id={request_id}"));
                         }
                     }
+                }
+                ServerEvent::PhoneFilesList {
+                    folder,
+                    files,
+                    error,
+                } => {
+                    if self.phone_browser.folder == folder || self.phone_browser.loading {
+                        self.phone_browser.folder = folder;
+                        self.phone_browser.files = files;
+                        self.phone_browser.error = error;
+                        self.phone_browser.loading = false;
+                    }
+                }
+                ServerEvent::PhoneFileDeleteResult {
+                    uri,
+                    name,
+                    ok,
+                    reason,
+                } => {
+                    if ok {
+                        self.phone_browser.files.retain(|f| f.uri != uri);
+                        self.push_toast("File deleted", format!("Deleted {name} from phone."), "Phone files");
+                    } else {
+                        self.push_toast(
+                            "Delete failed",
+                            if reason.is_empty() { "Phone denied file deletion.".into() } else { reason },
+                            "Phone files",
+                        );
+                    }
+                }
+                ServerEvent::ScreenshotReceived {
+                    filename,
+                    saved_path,
+                } => {
+                    let mut copied = false;
+                    if let Ok(bytes) = std::fs::read(&saved_path)
+                        && let Ok(img) = image::load_from_memory(&bytes)
+                    {
+                        let rgba = img.to_rgba8();
+                        let (w, h) = rgba.dimensions();
+                        if let Ok(mut cb) = arboard::Clipboard::new() {
+                            copied = cb
+                                .set_image(arboard::ImageData {
+                                    width: w as usize,
+                                    height: h as usize,
+                                    bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+                                })
+                                .is_ok();
+                        }
+                    }
+                    let msg = if copied {
+                        format!("Saved {filename} and copied image to Windows clipboard.")
+                    } else {
+                        format!("Saved {filename} to transfer folder.")
+                    };
+                    self.notify_desktop("Phone screenshot saved", &msg, "Screen", None);
+                }
+                ServerEvent::ScreenshotFailed { reason } => {
+                    self.notify_desktop("Screenshot failed", &reason, "Screen", None);
+                }
+                ServerEvent::CameraBackupProgress {
+                    total_backed_up,
+                    status,
+                } => {
+                    self.camera_backup_count = total_backed_up;
+                    self.camera_backup_status = status;
                 }
                 ServerEvent::DevicePaired {
                     device_id,
@@ -1669,29 +1806,78 @@ impl RustLinkApp {
                     }
                     self.refresh_audit();
                 }
-                ServerEvent::IncomingNotification { app_name, title, body } => {
+                ServerEvent::IncomingNotification {
+                    key,
+                    app_name,
+                    title,
+                    body,
+                    can_reply,
+                } => {
                     self.settings
                         .notifications_per_app
                         .entry(app_name.clone())
                         .or_insert(AppNotificationMode::FeedsAndBanners);
+                    let notif_id = if key.is_empty() {
+                        Uuid::new_v4().simple().to_string()
+                    } else {
+                        key.clone()
+                    };
                     let notif = NotificationItem {
-                        id: Uuid::new_v4().simple().to_string(),
+                        id: notif_id.clone(),
                         app_name: app_name.clone(),
                         title: title.clone(),
                         body: body.clone(),
                         timestamp: Local::now(),
                         pinned: false,
                         unread: true,
-                        supports_reply: true,
+                        supports_reply: can_reply && !key.is_empty(),
                         accent: [0, 120, 212],
                         quick_reply_draft: String::new(),
                         reply_expanded: false,
                     };
                     let _ = self.db.save_notification(&notif);
+                    // Replace existing entry with the same Android sbn.key (or upgrade an older legacy
+                    // pre-key row with the same app/title so users don't see duplicate cards).
+                    let old_legacy_ids: Vec<String> = self
+                        .data
+                        .notifications
+                        .iter()
+                        .filter(|n| {
+                            n.id == notif_id
+                                || (!n.id.contains('|') && n.app_name == app_name && n.title == title)
+                        })
+                        .map(|n| n.id.clone())
+                        .collect();
+                    for oid in &old_legacy_ids {
+                        if oid != &notif_id {
+                            let _ = self.db.delete_notification(oid);
+                        }
+                    }
+                    self.data.notifications.retain(|n| !old_legacy_ids.contains(&n.id));
                     self.data.notifications.insert(0, notif);
                     self.data.recalc_unread();
                     self.notify_desktop(&format!("{app_name}: {title}"), &body, "Notifications", Some(&app_name));
                     self.maybe_prompt_otp(&format!("{title} {body}"), &app_name);
+                }
+                ServerEvent::NotificationReplyResult { id, ok, reason } => {
+                    if ok {
+                        self.push_toast("Reply delivered", "Sent via your phone notification.", "Notifications");
+                    } else {
+                        if let Some(n) = self.data.notifications.iter_mut().find(|n| n.id == id) {
+                            n.supports_reply = false;
+                            n.reply_expanded = false;
+                            let _ = self.db.save_notification(n);
+                        }
+                        self.push_toast(
+                            "Reply failed",
+                            if reason.is_empty() {
+                                "This notification can no longer accept replies.".into()
+                            } else {
+                                reason
+                            },
+                            "Notifications",
+                        );
+                    }
                 }
                 ServerEvent::IncomingClipboard { text, ts_ms } => {
                     if self.settings.cross_device_copy_paste && !text.trim().is_empty() {
@@ -1896,6 +2082,67 @@ impl RustLinkApp {
                     } else {
                         0.0
                     };
+                    let pct = (progress * 100.0).round().clamp(0.0, 100.0) as u8;
+                    if self.settings.show_notification_banners
+                        && self.capture.is_none()
+                        && total_bytes > 0
+                        && bytes_done < total_bytes
+                    {
+                        let title = if outgoing {
+                            "Sending file to phone"
+                        } else {
+                            "Receiving file from phone"
+                        };
+                        let item_label = match self.settings.banner_preview_mode {
+                            BannerPreviewMode::HideAllContent => "File transfer".to_string(),
+                            _ => filename.clone(),
+                        };
+                        let speed_str = if speed_bps > 0 {
+                            format!(" • {}/s", crate::state::format_bytes(speed_bps))
+                        } else {
+                            String::new()
+                        };
+                        let status_text = format!(
+                            "{} / {}{}",
+                            crate::state::format_bytes(bytes_done),
+                            crate::state::format_bytes(total_bytes),
+                            speed_str
+                        );
+                        let value_text = format!("{pct}%");
+                        match self.transfer_toasts.get_mut(&id) {
+                            None => {
+                                self.transfer_toasts.insert(id.clone(), (Instant::now(), pct, 1));
+                                platform::upsert_windows_progress_toast(
+                                    &id,
+                                    title,
+                                    &item_label,
+                                    Some(progress),
+                                    &value_text,
+                                    &status_text,
+                                    1,
+                                    true,
+                                );
+                            }
+                            Some((last_sent, last_pct, seq)) => {
+                                if pct != *last_pct && last_sent.elapsed() >= std::time::Duration::from_millis(900) {
+                                    *seq = seq.saturating_add(1);
+                                    *last_pct = pct;
+                                    *last_sent = Instant::now();
+                                    let seq_now = *seq;
+                                    platform::upsert_windows_progress_toast(
+                                        &id,
+                                        title,
+                                        &item_label,
+                                        Some(progress),
+                                        &value_text,
+                                        &status_text,
+                                        seq_now,
+                                        false,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
                         tr.size_bytes = total_bytes;
                         tr.bytes_done = bytes_done;
@@ -1922,6 +2169,9 @@ impl RustLinkApp {
                     }
                 }
                 ServerEvent::TransferCanceled { id } => {
+                    if self.transfer_toasts.remove(&id).is_some() {
+                        platform::dismiss_windows_progress_toast(&id);
+                    }
                     if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
                         tr.status = "Canceled".into();
                         tr.speed_bps = 0;
@@ -1936,6 +2186,9 @@ impl RustLinkApp {
                     is_image,
                 } => {
                     let tr_id = transfer_id.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+                    if self.transfer_toasts.remove(&tr_id).is_some() {
+                        platform::dismiss_windows_progress_toast(&tr_id);
+                    }
                     let tr = FileTransferItem {
                         id: tr_id.clone(),
                         filename: filename.clone(),
@@ -1986,6 +2239,9 @@ impl RustLinkApp {
                     self.notify_desktop("File received (HTTPS)", &filename, "File transfer", None);
                 }
                 ServerEvent::FileDownloadedByPhone { id, filename } => {
+                    if self.transfer_toasts.remove(&id).is_some() {
+                        platform::dismiss_windows_progress_toast(&id);
+                    }
                     if let Some(tr) = self.data.transfers.iter_mut().find(|t| t.id == id) {
                         tr.status = "Downloaded by phone".into();
                         tr.progress = 1.0;
@@ -2070,6 +2326,11 @@ impl RustLinkApp {
                 } => {
                     self.data.adb_available = adb_path.is_some();
                     self.data.adb_path = adb_path;
+                    self.usb_direct_active = if self.settings.usb_direct_enabled {
+                        devices.iter().find(|s| adb::is_usb_serial(s)).cloned()
+                    } else {
+                        None
+                    };
                     self.data.adb_devices = devices;
                     if let Some(snap) = snapshot {
                         self.data.adb_status = format!("{} ({})", snap.model, snap.android_version);
@@ -2183,8 +2444,18 @@ impl RustLinkApp {
             if i.modifiers.ctrl && i.key_pressed(Key::H) {
                 self.show_file_transfer = true;
             }
+            if i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::S) {
+                if let Err(e) = self.control_shared.request_screenshot() {
+                    self.push_toast("Screenshot failed", e, "Screen");
+                } else {
+                    self.push_toast("Screenshot requested", "Waiting for phone screenshot…", "Screen");
+                }
+            }
             if i.key_pressed(Key::Escape) {
                 self.show_shortcuts = false;
+                self.show_file_transfer = false;
+                self.show_guest_share = false;
+                self.show_phone_files = false;
                 self.pairing.open = false;
                 self.photos_ui.close_lightbox();
             }
@@ -2249,6 +2520,17 @@ impl eframe::App for RustLinkApp {
         self.poll_clipboard(ui.ctx());
         self.update_window_title(ui.ctx());
         self.handle_shortcuts(ui.ctx());
+        if self.capture.is_none() {
+            let focused = ui.ctx().input(|i| i.focused);
+            if focused
+                && !self.prev_win_focused
+                && self.last_win_toast_check.elapsed() >= StdDuration::from_secs(2)
+            {
+                self.last_win_toast_check = Instant::now();
+                self.win_toast_block_reason = platform::windows_toast_block_reason();
+            }
+            self.prev_win_focused = focused;
+        }
         if self.pairing.open {
             ui.ctx().request_repaint_after(StdDuration::from_secs(1));
         }
@@ -2496,6 +2778,7 @@ impl eframe::App for RustLinkApp {
                     &mut self.notif_expanded,
                     &mut self.active_tab,
                     compact_rail,
+                    self.win_toast_block_reason.as_deref(),
                     self.has_fluent_icons,
                     p,
                 );
@@ -2832,6 +3115,13 @@ impl eframe::App for RustLinkApp {
                         update_downloading: self.update_downloading,
                         update_can_install: self.update_exe_url.is_some() && self.update_exe_sha256.is_some(),
                         update_download_url: self.update_download_url.as_deref(),
+                        win_toast_block_reason: self.win_toast_block_reason.as_deref(),
+                        usb_direct_active: self.usb_direct_active.as_deref(),
+                        backup_passphrase: &mut self.backup_passphrase,
+                        backup_status: &self.backup_status,
+                        backup_preview: self.backup_preview.as_ref().map(|(_, pv)| pv),
+                        camera_backup_count: self.camera_backup_count,
+                        camera_backup_status: &self.camera_backup_status,
                     };
                     let act = settings_view::render_settings(
                         ui,
@@ -2856,8 +3146,130 @@ impl eframe::App for RustLinkApp {
                     if act.install_update {
                         self.trigger_update_install();
                     }
+                    if act.test_notification {
+                        self.last_win_toast_check = Instant::now();
+                        self.win_toast_block_reason = platform::windows_toast_block_reason();
+                        platform::show_windows_toast(
+                            "RustLink test notification",
+                            "Desktop notifications are working on this PC.",
+                        );
+                        if let Some(ref reason) = self.win_toast_block_reason {
+                            self.push_toast("Blocked by Windows", reason.clone(), "Notifications");
+                        } else {
+                            self.push_toast(
+                                "Test notification sent",
+                                "Check Windows Action Center (Win + N) for the RustLink banner.",
+                                "Notifications",
+                            );
+                        }
+                    }
+                    if act.recheck_win_notifications {
+                        self.last_win_toast_check = Instant::now();
+                        self.win_toast_block_reason = platform::windows_toast_block_reason();
+                        if self.win_toast_block_reason.is_none() {
+                            self.push_toast(
+                                "Windows notifications enabled",
+                                "RustLink desktop banners are allowed on this PC.",
+                                "Notifications",
+                            );
+                        } else {
+                            self.push_toast(
+                                "Still turned off",
+                                "Enable Notifications in Windows Settings → System → Notifications.",
+                                "Notifications",
+                            );
+                        }
+                    }
                     if act.update_download_dir {
                         self.server_handle.update_download_dir(PathBuf::from(&self.settings.file_transfer_folder));
+                    }
+                    if act.update_camera_backup_dir {
+                        self.server_handle.update_camera_backup_dir(PathBuf::from(&self.settings.camera_backup_folder));
+                    }
+                    if act.camera_backup_config_changed {
+                        self.server_handle.send_command(DesktopCommand::ConfigureCameraBackup {
+                            enabled: self.settings.camera_backup_enabled,
+                            wifi_only: self.settings.camera_backup_wifi_only,
+                            trigger_now: false,
+                        });
+                    }
+                    if act.camera_backup_now {
+                        let sent = self.server_handle.send_command(DesktopCommand::ConfigureCameraBackup {
+                            enabled: true,
+                            wifi_only: false,
+                            trigger_now: true,
+                        });
+                        self.camera_backup_status = if sent {
+                            "Requested incremental camera backup from phone…".into()
+                        } else {
+                            "Phone is offline — connect first.".into()
+                        };
+                    }
+                    if act.create_encrypted_backup {
+                        let def = format!("rustlink-backup-{}.rlbak", Local::now().format("%Y%m%d-%H%M"));
+                        if let Some(path) = rfd::FileDialog::new().set_file_name(&def).save_file() {
+                            match crate::backup::write_encrypted_backup(
+                                &path,
+                                &self.data,
+                                &self.vault,
+                                Some(&self.backup_passphrase),
+                            ) {
+                                Ok(sz) => {
+                                    let ts = Local::now().format("%Y-%m-%d %H:%M").to_string();
+                                    self.settings.last_backup_at = Some(ts);
+                                    let _ = self.settings.save();
+                                    self.backup_status = format!("Saved encrypted backup ({sz} bytes) to {}", path.display());
+                                    self.db.log_audit("backup_created", &path.to_string_lossy());
+                                    self.refresh_audit();
+                                }
+                                Err(e) => self.backup_status = format!("Backup failed: {e}"),
+                            }
+                        }
+                    }
+                    if act.export_portable_backup {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            let target = dir.join(format!("RustLink-Export-{}", Local::now().format("%Y%m%d-%H%M")));
+                            match crate::backup::export_portable_bundle(&target, &self.data) {
+                                Ok(files) => {
+                                    self.backup_status = format!("Exported {} files to {}", files.len(), target.display());
+                                    platform::open_path_or_url(&target.to_string_lossy());
+                                }
+                                Err(e) => self.backup_status = format!("Export failed: {e}"),
+                            }
+                        }
+                    }
+                    if act.pick_restore_backup {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("RustLink backup", &["rlbak"]).pick_file() {
+                            match crate::backup::read_encrypted_backup(&path, &self.vault, Some(&self.backup_passphrase)) {
+                                Ok(pv) => {
+                                    self.backup_status = "Preview ready — click Confirm restore to import.".into();
+                                    self.backup_preview = Some((path, pv));
+                                }
+                                Err(e) => {
+                                    self.backup_preview = None;
+                                    self.backup_status = e;
+                                }
+                            }
+                        }
+                    }
+                    if act.confirm_restore_backup {
+                        if let Some((_, pv)) = self.backup_preview.take() {
+                            match self.db.apply_backup_bundle(&pv.bundle) {
+                                Ok(()) => {
+                                    self.data = self.db.load_into_app_data(&AppData::empty());
+                                    self.backup_status = format!(
+                                        "Restored {} contacts, {} threads, {} calls, {} apps.",
+                                        pv.contacts_count, pv.threads_count, pv.calls_count, pv.apps_count
+                                    );
+                                    self.refresh_audit();
+                                }
+                                Err(e) => self.backup_status = format!("Restore failed: {e}"),
+                            }
+                        }
+                    }
+                    if act.cancel_restore_backup {
+                        self.backup_preview = None;
+                        self.backup_status.clear();
                     }
                     if let Some(dev_id) = act.remove_device_id {
                         let _ = self.db.remove_device(&dev_id);
@@ -3018,6 +3430,103 @@ impl eframe::App for RustLinkApp {
         }
         for err in ft_act.errors {
             self.notify_desktop("File send failed", &err, "File transfer", None);
+        }
+        if ft_act.open_guest_share {
+            self.show_file_transfer = false;
+            self.show_guest_share = true;
+        }
+        if ft_act.open_phone_files {
+            self.show_file_transfer = false;
+            self.show_phone_files = true;
+            self.phone_browser.loading = true;
+            self.phone_browser.error = None;
+            self.server_handle.send_command(DesktopCommand::ListPhoneFiles {
+                req_id: Uuid::new_v4().simple().to_string()[..8].to_string(),
+                folder: self.phone_browser.folder.clone(),
+            });
+        }
+
+        // #1 Guest Web Send modal lifecycle & expiry tick
+        self.guest_share.sync_expiry();
+        if self.guest_share.status.active {
+            ui.ctx().request_repaint_after(StdDuration::from_secs(1));
+        }
+        let guest_act = dialogs::render_guest_share_window(
+            ui.ctx(),
+            &mut self.show_guest_share,
+            &self.guest_share.status,
+            &self.lan_ip,
+            &mut self.guest_duration_mins,
+            &mut self.guest_allow_upload,
+            p,
+        );
+        if guest_act.start {
+            let paths: Vec<PathBuf> = self.guest_share.status.files.iter().map(|f| f.path.clone()).collect();
+            self.guest_share.start(
+                &self._rt,
+                self.settings.server_port,
+                self.guest_duration_mins,
+                self.guest_allow_upload,
+                PathBuf::from(&self.settings.file_transfer_folder),
+                paths,
+                self.tx_to_ui.clone(),
+                ui.ctx().clone(),
+            );
+            if self.guest_share.status.active {
+                self.push_toast("Guest link ready", "Share the QR code or link over local Wi-Fi.", "Guest share");
+            }
+        }
+        if guest_act.stop {
+            self.guest_share.stop();
+            self.push_toast("Guest link stopped", "Closed temporary HTTP listener.", "Guest share");
+        }
+        if !guest_act.add_files.is_empty() {
+            self.guest_share.add_files(&guest_act.add_files);
+        }
+        if let Some(id) = guest_act.remove_file_id {
+            self.guest_share.remove_file(&id);
+        }
+        if let Some(allow) = guest_act.toggle_allow_upload {
+            self.guest_share.set_allow_upload(allow);
+        }
+        if let Some(url) = guest_act.copy_url {
+            if platform::set_clipboard_text(&url) {
+                self.push_toast("Copied guest link", url, "Guest share");
+            }
+        }
+
+        // #3 Remote Phone File Browser modal
+        let pb_act = dialogs::render_phone_files_window(
+            ui.ctx(),
+            &mut self.show_phone_files,
+            &mut self.phone_browser,
+            p,
+        );
+        if let Some(folder) = pb_act.refresh_folder {
+            let sent = self.server_handle.send_command(DesktopCommand::ListPhoneFiles {
+                req_id: Uuid::new_v4().simple().to_string()[..8].to_string(),
+                folder,
+            });
+            if !sent {
+                self.phone_browser.loading = false;
+                self.phone_browser.error = Some("Phone is offline — connect your phone and click Refresh.".into());
+            }
+        }
+        if let Some(entry) = pb_act.download {
+            self.server_handle.send_command(DesktopCommand::PullPhoneFile {
+                req_id: Uuid::new_v4().simple().to_string()[..8].to_string(),
+                uri: entry.uri,
+                name: entry.name.clone(),
+                size_bytes: entry.size_bytes,
+            });
+            self.push_toast("Download requested", format!("Pulling {} from phone…", entry.name), "Phone files");
+        }
+        if let Some((uri, name)) = pb_act.delete {
+            self.server_handle.send_command(DesktopCommand::DeletePhoneFile {
+                req_id: Uuid::new_v4().simple().to_string()[..8].to_string(),
+                uri,
+                name,
+            });
         }
         dialogs::render_browser_history_window(ui.ctx(), &mut self.show_browser_history, &self.data, p);
         let clip_act = dialogs::render_clipboard_pool_window(

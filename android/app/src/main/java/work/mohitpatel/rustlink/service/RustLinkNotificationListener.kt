@@ -48,6 +48,7 @@ class RustLinkNotificationListener : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         startMediaSessionWatcher()
+        syncActiveReplyableNotifications(pushToPc = true)
     }
 
     override fun onListenerDisconnected() {
@@ -253,9 +254,13 @@ class RustLinkNotificationListener : NotificationListenerService() {
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
-        // Cache reply action even if throttled so PC quick-reply works
-        n.actions?.firstOrNull { !it.remoteInputs.isNullOrEmpty() }?.let { act ->
-            replyActions[sbn.key] = act
+        // Cache actual replyable RemoteInput action (including WearableExtender fallback)
+        // so PC knows precisely whether this notification supports inline reply.
+        val replyAction = findReplyAction(n, sbn.packageName)
+        if (replyAction != null) {
+            replyActions[sbn.key] = replyAction
+        } else {
+            replyActions.remove(sbn.key)
         }
 
         val store = (application as RustLinkApp).store
@@ -306,7 +311,97 @@ class RustLinkNotificationListener : NotificationListenerService() {
                 .put("app_name", appLabel)
                 .put("title", title.ifEmpty { appLabel })
                 .put("body", body)
+                .put("can_reply", replyAction != null)
         )
+    }
+
+    private fun extractWearableActions(n: Notification): List<Notification.Action> {
+        val out = mutableListOf<Notification.Action>()
+        runCatching {
+            Notification.WearableExtender(n).actions?.let { out.addAll(it) }
+        }
+        if (out.isEmpty()) {
+            val ext = n.extras?.getBundle("android.wearable.EXTENSIONS")
+            val wearActs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ext?.getParcelableArrayList("actions", Notification.Action::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                ext?.getParcelableArrayList<Notification.Action>("actions")
+            }
+            if (wearActs != null) out.addAll(wearActs)
+        }
+        return out
+    }
+
+    private fun findReplyAction(n: Notification, pkg: String): Notification.Action? {
+        val mainActs = n.actions?.toList().orEmpty()
+        mainActs.firstOrNull { !it.remoteInputs.isNullOrEmpty() }?.let { act ->
+            android.util.Log.i("RustLinkNotif", "pkg=$pkg reply=main title=${act.title} ri=${act.remoteInputs?.size ?: 0}")
+            return act
+        }
+        val wearActs = extractWearableActions(n)
+        wearActs.firstOrNull { !it.remoteInputs.isNullOrEmpty() }?.let { act ->
+            android.util.Log.i("RustLinkNotif", "pkg=$pkg reply=wearable title=${act.title} ri=${act.remoteInputs?.size ?: 0}")
+            return act
+        }
+        if (pkg == "com.whatsapp" || pkg == "com.google.android.apps.messaging" || pkg == "com.oplus.mms") {
+            val mainTitles = mainActs.joinToString(",") { "${it.title}(ri=${it.remoteInputs?.size ?: 0})" }
+            val wearTitles = wearActs.joinToString(",") { "${it.title}(ri=${it.remoteInputs?.size ?: 0})" }
+            android.util.Log.i("RustLinkNotif", "pkg=$pkg reply=NONE main=[$mainTitles] wear=[$wearTitles]")
+        }
+        return null
+    }
+
+    private fun syncActiveReplyableNotifications(pushToPc: Boolean) {
+        val store = (application as RustLinkApp).store
+        val settings = store.loadSettings()
+        if (!settings.notificationMirror) return
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        for (sbn in active) {
+            if (sbn.packageName == packageName) continue
+            val n = sbn.notification ?: continue
+            if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) continue
+            if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+
+            val replyAction = findReplyAction(n, sbn.packageName)
+            if (replyAction != null) {
+                replyActions[sbn.key] = replyAction
+            } else {
+                replyActions.remove(sbn.key)
+            }
+            if (!pushToPc || replyAction == null) continue
+
+            val extras = n.extras ?: continue
+            var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+            var body = extractBestBody(extras)
+            if (isRedactedText(body)) {
+                val isSmsPkg = isSmsPackage(sbn.packageName)
+                if (isSmsPkg && settings.messagesMms &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    val enriched = readLatestIncomingSms()
+                    if (enriched != null) {
+                        title = enriched.sender
+                        body = enriched.body
+                    }
+                }
+            }
+            if (title.isEmpty() && body.isEmpty()) continue
+            val appLabel = runCatching {
+                val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
+                packageManager.getApplicationLabel(ai).toString()
+            }.getOrDefault(sbn.packageName)
+
+            RustLinkSyncService.sendEvent(
+                JSONObject()
+                    .put("type", "notification")
+                    .put("key", sbn.key)
+                    .put("app_name", appLabel)
+                    .put("title", title.ifEmpty { appLabel })
+                    .put("body", body.ifEmpty { "New message" })
+                    .put("can_reply", true)
+            )
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
@@ -432,22 +527,54 @@ class RustLinkNotificationListener : NotificationListenerService() {
             }
         }
 
+        fun syncActiveNotificationsNow() {
+            instance?.let { svc ->
+                svc.mainHandler.post { svc.syncActiveReplyableNotifications(pushToPc = true) }
+            }
+        }
+
         fun seekMedia(positionMs: Long?, deltaMs: Long?) {
             instance?.let { svc ->
                 svc.mainHandler.post { svc.performMediaSeek(positionMs, deltaMs) }
             }
         }
 
-        fun sendQuickReply(context: android.content.Context, key: String, body: String): Boolean {
-            val act = replyActions[key] ?: replyActions.values.lastOrNull() ?: return false
-            val ri = act.remoteInputs?.firstOrNull() ?: return false
+        fun sendQuickReply(context: android.content.Context, key: String, body: String): Pair<Boolean, String> {
+            if (key.isBlank()) {
+                return false to "Missing notification key on this alert."
+            }
+            // Refresh action from activeNotifications if available so stale actions aren't used,
+            // and NEVER fall back to replying to a different app's notification!
+            val svc = instance
+            var act = replyActions[key]
+            if (svc != null) {
+                val liveSbn = runCatching {
+                    svc.activeNotifications?.firstOrNull { it.key == key }
+                }.getOrNull()
+                if (liveSbn != null) {
+                    val liveAct = liveSbn.notification?.let { n ->
+                        svc.findReplyAction(n, liveSbn.packageName)
+                    }
+                    if (liveAct != null) {
+                        act = liveAct
+                        replyActions[key] = liveAct
+                    }
+                } else if (act == null) {
+                    return false to "Notification was dismissed on your phone or does not support replies."
+                }
+            }
+            val action = act ?: return false to "This notification does not support quick reply."
+            val ri = action.remoteInputs?.firstOrNull()
+                ?: return false to "Reply input is unavailable for this notification."
             val intent = Intent()
             val bundle = Bundle().apply { putCharSequence(ri.resultKey, body) }
             RemoteInput.addResultsToIntent(arrayOf(ri), intent, bundle)
             return runCatching {
-                act.actionIntent.send(context, 0, intent)
-                true
-            }.getOrDefault(false)
+                action.actionIntent.send(context, 0, intent)
+                true to "Reply sent"
+            }.getOrElse { err ->
+                false to "Android rejected the reply: ${err.message ?: "expired notification"}"
+            }
         }
     }
 }

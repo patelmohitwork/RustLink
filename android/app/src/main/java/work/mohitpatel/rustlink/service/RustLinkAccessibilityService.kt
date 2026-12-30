@@ -2,13 +2,18 @@ package work.mohitpatel.rustlink.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.ByteArrayOutputStream
 
 /**
  * Optional opt-in AccessibilityService for zero-ADB wireless touch, swipe, and navigation
@@ -73,7 +78,40 @@ class RustLinkAccessibilityService : AccessibilityService() {
                     focused?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                 }
             }
+            67 -> {
+                // Backspace via AccessibilityNodeInfo ACTION_SET_TEXT (Unicode-safe)
+                val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return
+                val cur = focused.text?.toString().orEmpty()
+                if (cur.isNotEmpty() && !focused.isShowingHintText) {
+                    val cpCount = cur.codePointCount(0, cur.length)
+                    val endIdx = cur.offsetByCodePoints(0, (cpCount - 1).coerceAtLeast(0))
+                    val next = cur.substring(0, endIdx)
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, next)
+                    }
+                    focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+            }
         }
+    }
+
+    private fun performTextInput(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        val existing = if (focused.isShowingHintText) "" else focused.text?.toString().orEmpty()
+        val combined = existing + text
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, combined)
+        }
+        if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true
+        }
+        // Fallback: copy to clipboard and invoke ACTION_PASTE for custom WebView/Compose fields
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("rustlink_input", text))
+            focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
     }
 
     companion object {
@@ -81,6 +119,50 @@ class RustLinkAccessibilityService : AccessibilityService() {
         private var instance: RustLinkAccessibilityService? = null
 
         fun isConnected(): Boolean = instance != null
+
+        fun captureScreenshotPng(onDone: (ByteArray?, String?) -> Unit) {
+            val svc = instance
+            if (svc == null) {
+                onDone(null, "Enable RustLink Remote Control in Android Accessibility settings for 1-click screenshots.")
+                return
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                onDone(null, "Remote screenshot requires Android 11 or newer.")
+                return
+            }
+            runCatching {
+                svc.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    svc.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val hb = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val bmp = runCatching {
+                                Bitmap.wrapHardwareBuffer(hb, cs)?.copy(Bitmap.Config.ARGB_8888, false)
+                            }.getOrNull()
+                            hb.close()
+                            if (bmp == null) {
+                                onDone(null, "Could not decode captured screenshot.")
+                                return
+                            }
+                            Thread {
+                                val out = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                                bmp.recycle()
+                                onDone(out.toByteArray(), null)
+                            }.start()
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            onDone(null, "Screenshot failed (code $errorCode). Screen may be secure/locked.")
+                        }
+                    }
+                )
+            }.onFailure { e ->
+                onDone(null, e.message ?: "Screenshot failed")
+            }
+        }
 
         fun dispatchRemoteInput(
             kind: String,
@@ -90,7 +172,7 @@ class RustLinkAccessibilityService : AccessibilityService() {
             y2: Int?,
             durationMs: Int?,
             keycode: Int?,
-            @Suppress("UNUSED_PARAMETER") text: String?
+            text: String?
         ): Boolean {
             val svc = instance ?: return false
             return when (kind) {
@@ -108,6 +190,10 @@ class RustLinkAccessibilityService : AccessibilityService() {
                     if (keycode == null) return false
                     svc.performKey(keycode)
                     true
+                }
+                "text" -> {
+                    if (text.isNullOrEmpty()) return false
+                    svc.performTextInput(text)
                 }
                 else -> false
             }

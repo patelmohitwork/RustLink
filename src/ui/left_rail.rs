@@ -28,6 +28,7 @@ pub fn render_left_rail(
     notif_expanded: &mut bool,
     active_tab: &mut MainTab,
     compact_mode: bool,
+    win_toast_block_reason: Option<&str>,
     has_icons: bool,
     p: Palette,
 ) -> LeftRailActions {
@@ -395,8 +396,15 @@ pub fn render_left_rail(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(crate::theme::mono(crate::state::format_mm_ss(live_pos), 11.5, p.text_secondary));
+                ui.add_space(4.0);
                 if ui
-                    .add(egui::Label::new(RichText::new("−10s").size(11.5).color(p.accent)).sense(egui::Sense::click()))
+                    .add(
+                        egui::Button::new(RichText::new("−10s").size(10.5).color(p.accent))
+                            .fill(p.bg_card_hover)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(egui::vec2(0.0, 18.0)),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Seek back 10 seconds")
                     .clicked()
@@ -411,7 +419,13 @@ pub fn render_left_rail(
                     });
                 }
                 if ui
-                    .add(egui::Label::new(RichText::new("+10s").size(11.5).color(p.accent)).sense(egui::Sense::click()))
+                    .add(
+                        egui::Button::new(RichText::new("+10s").size(10.5).color(p.accent))
+                            .fill(p.bg_card_hover)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(egui::vec2(0.0, 18.0)),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Seek forward 10 seconds")
                     .clicked()
@@ -478,6 +492,26 @@ pub fn render_left_rail(
             }
         });
         return actions;
+    }
+
+    if settings.show_notification_banners
+        && let Some(reason) = win_toast_block_reason
+    {
+        ui.add_space(8.0);
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 24))
+            .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(p.warning.r(), p.warning.g(), p.warning.b(), 120)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(11, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(semibold("Laptop pop-ups are off", 12.0, p.warning));
+                ui.label(RichText::new(reason).size(11.5).color(p.text_secondary));
+                ui.add_space(6.0);
+                if secondary_button(ui, "Open Windows settings", p).clicked() {
+                    crate::platform::open_path_or_url("ms-settings:notifications");
+                }
+            });
     }
 
     ui.add_space(8.0);
@@ -551,32 +585,50 @@ pub fn render_left_rail(
 
                     ui.horizontal(|ui| {
                         if n.supports_reply {
-                            let rbtn = egui::Button::new(semibold(
-                                format!("{} Reply", if has_icons { icons::REPLY } else { "↩" }),
-                                11.0,
+                            let icon_txt = if has_icons { icons::REPLY } else { "↩" };
+                            let ig = ui.painter().layout_no_wrap(
+                                icon_txt.to_string(),
+                                if has_icons {
+                                    egui::FontId::new(11.5, egui::FontFamily::Name("icons".into()))
+                                } else {
+                                    egui::FontId::proportional(11.5)
+                                },
                                 p.text_primary,
-                            ))
-                            .fill(p.bg_card_hover)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6))
-                            .min_size(egui::vec2(0.0, 24.0));
-                            if ui.add(rbtn).clicked() {
+                            );
+                            let tg = ui.painter().layout_no_wrap(
+                                "Reply".into(),
+                                egui::FontId::new(11.5, egui::FontFamily::Name("semibold".into())),
+                                p.text_primary,
+                            );
+                            let gap = 5.0;
+                            let inner_w = ig.size().x + gap + tg.size().x;
+                            let (rr, rresp) = ui.allocate_exact_size(egui::vec2(inner_w + 18.0, 26.0), egui::Sense::click());
+                            ui.painter().rect_filled(
+                                rr,
+                                CornerRadius::same(6),
+                                if rresp.hovered() { p.bg_card_active } else { p.bg_card_hover },
+                            );
+                            let sx = rr.center().x - inner_w * 0.5;
+                            let iw = ig.size().x;
+                            ui.painter().galley(egui::pos2(sx, rr.center().y - ig.rect.center().y), ig, p.text_primary);
+                            ui.painter().galley(egui::pos2(sx + iw + gap, rr.center().y - tg.rect.center().y), tg, p.text_primary);
+                            if rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 n.reply_expanded = !n.reply_expanded;
                                 n.unread = false;
                             }
                         } else {
-                            let dbtn = egui::Button::new(semibold("Dismiss", 11.0, p.text_primary))
+                            let dbtn = egui::Button::new(semibold("Dismiss", 11.5, p.text_primary))
                                 .fill(p.bg_card_hover)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(6))
-                                .min_size(egui::vec2(0.0, 24.0));
-                            if ui.add(dbtn).clicked() {
+                                .min_size(egui::vec2(0.0, 26.0));
+                            if ui.add(dbtn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 remove_id = Some(n.id.clone());
                             }
                         }
                         ui.add_space(4.0);
                         if ui
-                            .add(egui::Label::new(RichText::new("Mute").size(11.5).color(p.text_muted)).selectable(false).sense(egui::Sense::click()))
+                            .add(egui::Label::new(RichText::new("Mute").size(12.0).color(p.text_muted)).selectable(false).sense(egui::Sense::click()))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -587,13 +639,23 @@ pub fn render_left_rail(
                     if n.reply_expanded {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            let resp = ui.add(
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let edit_w = (ui.available_width() - 62.0).max(96.0);
+                            let resp = ui.add_sized(
+                                [edit_w, 28.0],
                                 egui::TextEdit::singleline(&mut n.quick_reply_draft)
                                     .hint_text("Type a reply...")
-                                    .desired_width((ui.available_width() - 48.0).max(100.0)),
+                                    .align(egui::Align2::LEFT_CENTER),
                             );
                             let enter = resp.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                            if (ui.small_button("Send").clicked() || enter) && !n.quick_reply_draft.trim().is_empty() {
+                            let send_btn = egui::Button::new(semibold("Send", 12.0, p.text_on_accent))
+                                .fill(p.accent)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(7))
+                                .min_size(egui::vec2(54.0, 28.0));
+                            if (ui.add(send_btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || enter)
+                                && !n.quick_reply_draft.trim().is_empty()
+                            {
                                 let text = n.quick_reply_draft.trim().to_string();
                                 n.quick_reply_draft.clear();
                                 n.reply_expanded = false;
@@ -638,7 +700,7 @@ pub fn render_left_rail(
     if let Some((id, body)) = replied {
         actions.updated_notif_id = Some(id.clone());
         actions.send_command.push(DesktopCommand::ReplyNotification { id, body: body.clone() });
-        actions.toast_msg = Some(("Reply sent".into(), body, "Notifications".into()));
+        actions.toast_msg = Some(("Sending reply…".into(), body, "Notifications".into()));
         data.recalc_unread();
     }
 

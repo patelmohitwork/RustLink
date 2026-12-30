@@ -3,7 +3,7 @@ use crate::settings::AppSettings;
 use crate::state::{AppData, ContactSort};
 use crate::theme::{
     avatar_circle, card_frame, contact_avatar_colors, heading, initials_for,
-    mono, primary_button, search_input, secondary_button, semibold, sort_combo, Palette, CONTROL_H,
+    mono, search_input, secondary_button, semibold, sort_combo, Palette, CONTROL_H,
 };
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 
@@ -234,11 +234,11 @@ pub fn render_contacts(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 if let Some((_, first_num)) = numbers.first() {
-                                    if primary_button(ui, format!("{}  Call", if has_icons { icons::PHONE } else { "TEL" }), p).clicked() {
+                                    if crate::theme::primary_icon_button(ui, icons::PHONE, "TEL", "Call", has_icons, p).clicked() {
                                         actions.start_call = Some((name.clone(), first_num.clone()));
                                     }
                                 }
-                                if secondary_button(ui, format!("{}  Message", if has_icons { icons::MESSAGE } else { "MSG" }), p).clicked() {
+                                if crate::theme::secondary_icon_button(ui, icons::MESSAGE, "MSG", "Message", has_icons, p).clicked() {
                                     actions.message_contact = Some(name.clone());
                                 }
                                 if secondary_button(ui, if fav { "Unfavorite" } else { "Favorite" }, p).clicked() {

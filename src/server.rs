@@ -102,6 +102,24 @@ pub struct SyncAppItem {
     pub icon_b64: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneFileEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub uri: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub modified_ms: i64,
+    #[serde(default)]
+    pub relative_path: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     DevicePaired {
@@ -149,9 +167,16 @@ pub enum ServerEvent {
         taken_at_ms: i64,
     },
     IncomingNotification {
+        key: String,
         app_name: String,
         title: String,
         body: String,
+        can_reply: bool,
+    },
+    NotificationReplyResult {
+        id: String,
+        ok: bool,
+        reason: String,
     },
     RingPc {
         device_name: String,
@@ -227,6 +252,28 @@ pub enum ServerEvent {
         kind: CastEventKind,
         request_id: String,
         detail: String,
+    },
+    PhoneFilesList {
+        folder: String,
+        files: Vec<PhoneFileEntry>,
+        error: Option<String>,
+    },
+    PhoneFileDeleteResult {
+        uri: String,
+        name: String,
+        ok: bool,
+        reason: String,
+    },
+    ScreenshotReceived {
+        filename: String,
+        saved_path: String,
+    },
+    ScreenshotFailed {
+        reason: String,
+    },
+    CameraBackupProgress {
+        total_backed_up: usize,
+        status: String,
     },
 }
 
@@ -616,6 +663,32 @@ pub enum DesktopCommand {
         text: Option<String>,
     },
     SyncNow,
+    SendNotification {
+        text: String,
+    },
+    ListPhoneFiles {
+        req_id: String,
+        folder: String,
+    },
+    PullPhoneFile {
+        req_id: String,
+        uri: String,
+        name: String,
+        size_bytes: u64,
+    },
+    DeletePhoneFile {
+        req_id: String,
+        uri: String,
+        name: String,
+    },
+    TakeScreenshot {
+        req_id: String,
+    },
+    ConfigureCameraBackup {
+        enabled: bool,
+        wifi_only: bool,
+        trigger_now: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -628,6 +701,7 @@ struct SharedServer {
     cert_fingerprint_hex: Arc<Mutex<String>>,
     host_endpoints: Arc<Mutex<HostEndpoints>>,
     download_dir: Arc<Mutex<PathBuf>>,
+    camera_backup_dir: Arc<Mutex<PathBuf>>,
     photo_previews_dir: PathBuf,
     db: EncryptedDb,
     tx_to_ui: mpsc::UnboundedSender<ServerEvent>,
@@ -644,6 +718,7 @@ pub struct ServerHandle {
     expected_token: Arc<Mutex<String>>,
     pin_expires_at: Arc<Mutex<DateTime<Local>>>,
     download_dir: Arc<Mutex<PathBuf>>,
+    camera_backup_dir: Arc<Mutex<PathBuf>>,
     cert_fingerprint: Arc<Mutex<String>>,
     cert_fingerprint_hex: Arc<Mutex<String>>,
     host_endpoints: Arc<Mutex<HostEndpoints>>,
@@ -666,6 +741,12 @@ impl ServerHandle {
 
     pub fn update_download_dir(&self, dir: PathBuf) {
         if let Ok(mut d) = self.download_dir.lock() {
+            *d = dir;
+        }
+    }
+
+    pub fn update_camera_backup_dir(&self, dir: PathBuf) {
+        if let Ok(mut d) = self.camera_backup_dir.lock() {
             *d = dir;
         }
     }
@@ -698,16 +779,28 @@ impl ServerHandle {
     }
 }
 
-const CHUNK_SIZE_BYTES: usize = 4 * 1024 * 1024;
+const CHUNK_SIZE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB default chunks (4x fewer round-trips)
+const MIN_CHUNK_BYTES: u64 = 64 * 1024;
+const MAX_CHUNK_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB ceiling per chunk
 const STREAM_BUF_BYTES: usize = 64 * 1024;
 const MAX_RESUMABLE_BYTES: u64 = 16 * 1024 * 1024 * 1024; // 16 GiB safety cap
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ChunkEntry {
+    size: u64,
+    sha256: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ResumableUploadMeta {
     transfer_id: String,
     filename: String,
     total_bytes: u64,
+    chunk_size: u64,
+    total_chunks: u64,
     expected_sha256: Option<String>,
+    #[serde(default)]
+    received: std::collections::BTreeMap<u64, ChunkEntry>,
     created_ms: i64,
 }
 
@@ -718,7 +811,86 @@ struct UploadInitRequest {
     filename: String,
     total_bytes: u64,
     #[serde(default)]
+    chunk_size: Option<u64>,
+    #[serde(default)]
     sha256: Option<String>,
+}
+
+fn chunk_manifest_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn expected_chunk_len(total_bytes: u64, chunk_size: u64, index: u64) -> Option<u64> {
+    if chunk_size == 0 || total_bytes == 0 {
+        return None;
+    }
+    let total_chunks = total_bytes.div_ceil(chunk_size);
+    if index >= total_chunks {
+        return None;
+    }
+    let start = index.checked_mul(chunk_size)?;
+    Some((total_bytes - start).min(chunk_size))
+}
+
+fn chunk_root_dir(download_dir: &std::path::Path) -> PathBuf {
+    download_dir.join(".rustlink_chunks")
+}
+
+fn chunk_transfer_dir(download_dir: &std::path::Path, tid: &str) -> PathBuf {
+    chunk_root_dir(download_dir).join(tid)
+}
+
+fn chunk_file_path(cdir: &std::path::Path, index: u64) -> PathBuf {
+    cdir.join(format!("chunk_{index:06}.bin"))
+}
+
+fn manifest_file_path(cdir: &std::path::Path) -> PathBuf {
+    cdir.join("manifest.json")
+}
+
+fn save_manifest_atomic(cdir: &std::path::Path, meta: &ResumableUploadMeta) -> Result<(), String> {
+    let mp = manifest_file_path(cdir);
+    let tmp = cdir.join("manifest.json.tmp");
+    let json = serde_json::to_vec(meta).map_err(|e| format!("Serialize manifest failed: {e}"))?;
+    std::fs::write(&tmp, json).map_err(|e| format!("Write manifest tmp failed: {e}"))?;
+    std::fs::rename(&tmp, &mp).map_err(|e| format!("Rename manifest failed: {e}"))
+}
+
+fn load_and_prune_manifest(cdir: &std::path::Path) -> Option<ResumableUploadMeta> {
+    let raw = std::fs::read_to_string(manifest_file_path(cdir)).ok()?;
+    let mut meta: ResumableUploadMeta = serde_json::from_str(&raw).ok()?;
+    meta.received.retain(|&idx, entry| {
+        let Some(exp_len) = expected_chunk_len(meta.total_bytes, meta.chunk_size, idx) else {
+            return false;
+        };
+        let cp = chunk_file_path(cdir, idx);
+        std::fs::metadata(&cp)
+            .map(|m| m.len() == exp_len && m.len() == entry.size)
+            .unwrap_or(false)
+    });
+    Some(meta)
+}
+
+fn summarize_manifest(meta: &ResumableUploadMeta) -> (Vec<u64>, Vec<u64>, u64, u64) {
+    let mut received = Vec::with_capacity(meta.received.len());
+    let mut missing = Vec::new();
+    let mut bytes_received = 0u64;
+    let mut contiguous_offset = 0u64;
+    let mut gap_found = false;
+    for idx in 0..meta.total_chunks {
+        if let Some(entry) = meta.received.get(&idx) {
+            received.push(idx);
+            bytes_received = bytes_received.saturating_add(entry.size);
+            if !gap_found {
+                contiguous_offset = contiguous_offset.saturating_add(entry.size);
+            }
+        } else {
+            gap_found = true;
+            missing.push(idx);
+        }
+    }
+    (received, missing, bytes_received, contiguous_offset)
 }
 
 pub fn sanitize_transfer_id(raw: &str) -> Option<String> {
@@ -775,26 +947,6 @@ pub fn parse_http_range(header_val: &str, total_len: u64) -> Result<Option<(u64,
     Ok(Some((start, end)))
 }
 
-fn sha256_file_streaming(path: &std::path::Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("Open for hash failed: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_BUF_BYTES];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| format!("Read for hash failed: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
-fn partial_dir(download_dir: &std::path::Path) -> PathBuf {
-    download_dir.join(".rustlink_partial")
-}
-
 fn build_router(shared: SharedServer) -> Router {
     let protected = Router::new()
         .route("/api/upload", post(api_upload))
@@ -805,11 +957,13 @@ fn build_router(shared: SharedServer) -> Router {
         )
         .route(
             "/api/transfers/upload/{id}/chunk",
-            post(api_resumable_chunk).layer(DefaultBodyLimit::max(CHUNK_SIZE_BYTES * 2)),
+            post(api_resumable_chunk).layer(DefaultBodyLimit::max(MAX_CHUNK_BYTES as usize + 64 * 1024)),
         )
         .route("/api/transfers/upload/{id}/complete", post(api_resumable_complete))
         .route("/api/files", get(api_list_files))
         .route("/api/files/{id}", get(api_download_file))
+        .route("/api/backup/camera/check", post(api_camera_backup_check))
+        .route("/api/backup/camera/upload", post(api_camera_backup_upload))
         .route("/api/state", get(api_state))
         .route("/ws", get(ws_handler))
         .route("/ws/screen", get(ws_screen_handler))
@@ -851,6 +1005,10 @@ pub fn spawn_companion_server(
     let cert_fp_hex_arc = Arc::new(Mutex::new(cert_fingerprint_hex));
     let host_ep_arc = Arc::new(Mutex::new(host_endpoints));
     let download_dir_arc = Arc::new(Mutex::new(download_dir));
+    let camera_backup_default = directories::UserDirs::new()
+        .and_then(|u| u.picture_dir().map(|p| p.join("RustLink Backup")))
+        .unwrap_or_else(|| PathBuf::from("Pictures").join("RustLink Backup"));
+    let camera_backup_dir_arc = Arc::new(Mutex::new(camera_backup_default));
     let bound_port = Arc::new(Mutex::new(port));
     let tls_cfg_arc = Arc::new(Mutex::new(tls_cfg));
     let active_ws = Arc::new(Mutex::new(HashMap::new()));
@@ -864,6 +1022,7 @@ pub fn spawn_companion_server(
         cert_fingerprint_hex: cert_fp_hex_arc.clone(),
         host_endpoints: host_ep_arc.clone(),
         download_dir: download_dir_arc.clone(),
+        camera_backup_dir: camera_backup_dir_arc.clone(),
         photo_previews_dir,
         db: db.clone(),
         tx_to_ui: tx_to_ui.clone(),
@@ -982,6 +1141,7 @@ pub fn spawn_companion_server(
         expected_token,
         pin_expires_at,
         download_dir: download_dir_arc,
+        camera_backup_dir: camera_backup_dir_arc,
         cert_fingerprint: cert_fp_arc,
         cert_fingerprint_hex: cert_fp_hex_arc,
         host_endpoints: host_ep_arc,
@@ -1416,20 +1576,30 @@ async fn api_resumable_init(
         .and_then(sanitize_transfer_id)
         .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
 
+    let chunk_size = req
+        .chunk_size
+        .unwrap_or(CHUNK_SIZE_BYTES as u64)
+        .clamp(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES);
+    let total_chunks = if req.total_bytes == 0 {
+        0
+    } else {
+        req.total_bytes.div_ceil(chunk_size)
+    };
+
     let root = state
         .download_dir
         .lock()
         .map(|p| p.clone())
         .unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
-    let pdir = partial_dir(&root);
-    if let Err(e) = std::fs::create_dir_all(&pdir) {
+    let croot = chunk_root_dir(&root);
+    let cdir = chunk_transfer_dir(&root, &transfer_id);
+    if let Err(e) = std::fs::create_dir_all(&cdir) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Cannot create staging dir: {e}") })),
+            Json(serde_json::json!({ "error": format!("Cannot create hidden chunk dir: {e}") })),
         );
     }
-    let meta_path = pdir.join(format!("{transfer_id}.json"));
-    let part_path = pdir.join(format!("{transfer_id}.part"));
+    crate::platform::mark_dir_hidden(&croot);
 
     let expected_sha = req
         .sha256
@@ -1437,40 +1607,55 @@ async fn api_resumable_init(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
 
-    let meta = ResumableUploadMeta {
-        transfer_id: transfer_id.clone(),
-        filename: safe_name.clone(),
-        total_bytes: req.total_bytes,
-        expected_sha256: expected_sha,
-        created_ms: Local::now().timestamp_millis(),
+    let meta = {
+        let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let existing_ok = load_and_prune_manifest(&cdir).filter(|existing| {
+            existing.total_bytes == req.total_bytes
+                && existing.filename == safe_name
+                && existing.chunk_size == chunk_size
+                && existing.total_chunks == total_chunks
+        });
+        let m = if let Some(mut ex) = existing_ok {
+            if expected_sha.is_some() {
+                ex.expected_sha256 = expected_sha;
+            }
+            ex
+        } else {
+            let _ = std::fs::remove_dir_all(&cdir);
+            let _ = std::fs::create_dir_all(&cdir);
+            ResumableUploadMeta {
+                transfer_id: transfer_id.clone(),
+                filename: safe_name.clone(),
+                total_bytes: req.total_bytes,
+                chunk_size,
+                total_chunks,
+                expected_sha256: expected_sha,
+                received: std::collections::BTreeMap::new(),
+                created_ms: Local::now().timestamp_millis(),
+            }
+        };
+        if let Err(e) = save_manifest_atomic(&cdir, &m) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            );
+        }
+        m
     };
-    if let Ok(existing_raw) = std::fs::read_to_string(&meta_path)
-        && let Ok(existing) = serde_json::from_str::<ResumableUploadMeta>(&existing_raw)
-        && (existing.total_bytes != req.total_bytes || existing.filename != safe_name)
-    {
-        let _ = std::fs::remove_file(&part_path);
-    }
-    let Ok(meta_json) = serde_json::to_string(&meta) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Failed serializing upload metadata" })),
-        );
-    };
-    if let Err(e) = std::fs::write(&meta_path, meta_json) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("Failed writing upload metadata: {e}") })),
-        );
-    }
-    let offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0).min(req.total_bytes);
+
+    let (received_chunks, missing_chunks, bytes_received, offset) = summarize_manifest(&meta);
     let _ = state.tx_to_ui.send(ServerEvent::TransferProgress {
         id: transfer_id.clone(),
         filename: safe_name,
         total_bytes: req.total_bytes,
-        bytes_done: offset,
+        bytes_done: bytes_received,
         speed_bps: 0,
         outgoing: false,
-        status: if offset > 0 { "Resuming upload…".into() } else { "Receiving…".into() },
+        status: if bytes_received > 0 {
+            format!("Resuming ({}/{})…", received_chunks.len(), meta.total_chunks)
+        } else {
+            format!("Receiving chunks (0/{})…", meta.total_chunks)
+        },
     });
     state.ctx.request_repaint();
 
@@ -1479,8 +1664,12 @@ async fn api_resumable_init(
         Json(serde_json::json!({
             "transfer_id": transfer_id,
             "offset": offset,
-            "chunk_size": CHUNK_SIZE_BYTES,
-            "total_bytes": req.total_bytes,
+            "bytes_received": bytes_received,
+            "chunk_size": meta.chunk_size,
+            "total_chunks": meta.total_chunks,
+            "received_chunks": received_chunks,
+            "missing_chunks": missing_chunks,
+            "total_bytes": meta.total_bytes,
         })),
     )
 }
@@ -1493,24 +1682,29 @@ async fn api_resumable_status(
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
     };
     let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
-    let pdir = partial_dir(&root);
-    let meta_path = pdir.join(format!("{tid}.json"));
-    let part_path = pdir.join(format!("{tid}.part"));
-    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+    let cdir = chunk_transfer_dir(&root, &tid);
+    let meta = {
+        let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = load_and_prune_manifest(&cdir) else {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+        };
+        m
     };
-    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt transfer metadata" })));
-    };
-    let offset = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let (received_chunks, missing_chunks, bytes_received, offset) = summarize_manifest(&meta);
+    let complete = missing_chunks.is_empty() && bytes_received == meta.total_bytes;
     (
         StatusCode::OK,
         Json(serde_json::json!({
             "transfer_id": tid,
             "filename": meta.filename,
             "offset": offset,
+            "bytes_received": bytes_received,
             "total_bytes": meta.total_bytes,
-            "chunk_size": CHUNK_SIZE_BYTES,
+            "chunk_size": meta.chunk_size,
+            "total_chunks": meta.total_chunks,
+            "received_chunks": received_chunks,
+            "missing_chunks": missing_chunks,
+            "complete": complete,
         })),
     )
 }
@@ -1525,92 +1719,153 @@ async fn api_resumable_chunk(
     let Some(tid) = sanitize_transfer_id(&id) else {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
     };
-    let Some(offset) = q.get("offset").and_then(|s| s.parse::<u64>().ok()) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Missing offset query parameter" })));
-    };
     let speed_hint = q.get("speed_bps").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let declared_total_chunks = q.get("total_chunks").and_then(|s| s.parse::<u64>().ok());
     let chunk_sha_hdr = headers
         .get("x-chunk-sha256")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| s.len() == 64);
-
-    if let Some(ref want) = chunk_sha_hdr {
-        let got = sha256_hex(&body);
-        if !constant_time_eq_str(&got, want) {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({ "error": "Chunk SHA-256 mismatch — retry chunk" })),
-            );
-        }
-    }
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
 
     let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
-    let pdir = partial_dir(&root);
-    let meta_path = pdir.join(format!("{tid}.json"));
-    let part_path = pdir.join(format!("{tid}.part"));
-    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not initialized" })));
-    };
-    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt transfer metadata" })));
+    let cdir = chunk_transfer_dir(&root, &tid);
+    let meta_snapshot = {
+        let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = load_and_prune_manifest(&cdir) else {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not initialized" })));
+        };
+        m
     };
 
-    let write_res = tokio::task::spawn_blocking(move || -> Result<(u64, bool), (StatusCode, String)> {
+    if let Some(decl_n) = declared_total_chunks
+        && decl_n != meta_snapshot.total_chunks
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "total_chunks mismatch",
+                "expected_total_chunks": meta_snapshot.total_chunks,
+            })),
+        );
+    }
+
+    let chunk_index = if let Some(idx) = q.get("index").and_then(|s| s.parse::<u64>().ok()) {
+        idx
+    } else if let Some(off) = q.get("offset").and_then(|s| s.parse::<u64>().ok()) {
+        if off % meta_snapshot.chunk_size != 0 {
+            return (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "Offset is not aligned to chunk_size; pass ?index=<n>",
+                    "chunk_size": meta_snapshot.chunk_size,
+                })),
+            );
+        }
+        off / meta_snapshot.chunk_size
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Missing chunk index query parameter" })),
+        );
+    };
+
+    let Some(exp_len) = expected_chunk_len(meta_snapshot.total_bytes, meta_snapshot.chunk_size, chunk_index) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Chunk index out of range",
+                "index": chunk_index,
+                "total_chunks": meta_snapshot.total_chunks,
+            })),
+        );
+    };
+    if body.len() as u64 != exp_len {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Chunk size mismatch",
+                "index": chunk_index,
+                "expected_bytes": exp_len,
+                "got_bytes": body.len(),
+            })),
+        );
+    }
+
+    let computed_sha = sha256_hex(&body);
+    if let Some(ref want) = chunk_sha_hdr
+        && !constant_time_eq_str(&computed_sha, want)
+    {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "Chunk SHA-256 mismatch — retry chunk",
+                "index": chunk_index,
+            })),
+        );
+    }
+
+    let cdir_w = cdir.clone();
+    let sha_w = computed_sha.clone();
+    let write_res = tokio::task::spawn_blocking(move || -> Result<ResumableUploadMeta, (StatusCode, String)> {
         use std::io::Write;
-        let cur_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-        if offset < cur_len {
-            // Already received this offset (safe idempotent retry).
-            return Ok((cur_len, false));
-        }
-        if offset > cur_len {
-            return Err((StatusCode::CONFLICT, format!("{cur_len}")));
-        }
-        if cur_len.saturating_add(body.len() as u64) > meta.total_bytes {
-            return Err((StatusCode::BAD_REQUEST, "Chunk exceeds declared total_bytes".into()));
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Open partial failed: {e}")))?;
+        let cp = chunk_file_path(&cdir_w, chunk_index);
+        let tmp = cdir_w.join(format!("chunk_{chunk_index:06}.bin.tmp"));
+
+        // Write verified chunk atomically into hidden chunk folder
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Create chunk tmp failed: {e}")))?;
         f.write_all(&body)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Write chunk failed: {e}")))?;
         f.flush()
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Flush chunk failed: {e}")))?;
-        Ok((cur_len + body.len() as u64, true))
+        drop(f);
+        if let Err(e) = std::fs::rename(&tmp, &cp) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Commit chunk failed: {e}")));
+        }
+
+        let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut meta = load_and_prune_manifest(&cdir_w)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, "Transfer manifest missing".into()))?;
+        meta.received.insert(
+            chunk_index,
+            ChunkEntry {
+                size: exp_len,
+                sha256: sha_w,
+            },
+        );
+        save_manifest_atomic(&cdir_w, &meta)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(meta)
     })
     .await;
 
     match write_res {
-        Ok(Ok((new_offset, _))) => {
+        Ok(Ok(meta)) => {
+            let (received_chunks, missing_chunks, bytes_received, offset) = summarize_manifest(&meta);
+            let complete = missing_chunks.is_empty() && bytes_received == meta.total_bytes;
             let _ = state.tx_to_ui.send(ServerEvent::TransferProgress {
                 id: tid.clone(),
                 filename: meta.filename,
                 total_bytes: meta.total_bytes,
-                bytes_done: new_offset,
+                bytes_done: bytes_received,
                 speed_bps: speed_hint,
                 outgoing: false,
-                status: "Receiving…".into(),
+                status: format!("Chunk {}/{}", received_chunks.len(), meta.total_chunks),
             });
             state.ctx.request_repaint();
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "transfer_id": tid,
-                    "offset": new_offset,
+                    "index": chunk_index,
+                    "total_chunks": meta.total_chunks,
+                    "chunk_sha256": computed_sha,
+                    "received_count": received_chunks.len(),
+                    "bytes_received": bytes_received,
+                    "offset": offset,
                     "total_bytes": meta.total_bytes,
-                    "complete": new_offset >= meta.total_bytes,
-                })),
-            )
-        }
-        Ok(Err((StatusCode::CONFLICT, cur_s))) => {
-            let cur_off: u64 = cur_s.parse().unwrap_or(0);
-            (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "Offset mismatch — resume from server offset",
-                    "offset": cur_off,
+                    "complete": complete,
                 })),
             )
         }
@@ -1630,92 +1885,189 @@ async fn api_resumable_complete(
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
     };
     let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
-    let pdir = partial_dir(&root);
-    let meta_path = pdir.join(format!("{tid}.json"));
-    let part_path = pdir.join(format!("{tid}.part"));
-    let Ok(raw) = std::fs::read_to_string(&meta_path) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+    let cdir = chunk_transfer_dir(&root, &tid);
+
+    let meta = {
+        let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = load_and_prune_manifest(&cdir) else {
+            return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Transfer not found" })));
+        };
+        m
     };
-    let Ok(meta) = serde_json::from_str::<ResumableUploadMeta>(&raw) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Corrupt metadata" })));
-    };
-    let actual_len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-    if actual_len != meta.total_bytes {
+
+    let (_received, missing, _bytes_done, _off) = summarize_manifest(&meta);
+    if !missing.is_empty() {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
-                "error": "Upload incomplete",
-                "offset": actual_len,
-                "total_bytes": meta.total_bytes,
+                "error": "Upload incomplete — missing chunk(s)",
+                "missing_chunks": missing,
+                "total_chunks": meta.total_chunks,
             })),
         );
     }
 
-    let part_clone = part_path.clone();
-    let hash_res = tokio::task::spawn_blocking(move || sha256_file_streaming(&part_clone)).await;
-    let Ok(Ok(actual_sha)) = hash_res else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Failed computing final SHA-256" })),
-        );
-    };
-    if let Some(ref want_sha) = meta.expected_sha256
-        && !constant_time_eq_str(&actual_sha, want_sha)
-    {
-        let _ = std::fs::remove_file(&part_path);
-        let _ = std::fs::remove_file(&meta_path);
-        let _ = state.tx_to_ui.send(ServerEvent::TransferCanceled { id: tid });
-        state.ctx.request_repaint();
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({ "error": "Final SHA-256 mismatch — discarded file" })),
-        );
-    }
+    let cdir_a = cdir.clone();
+    let root_a = root.clone();
+    let meta_a = meta.clone();
+    let assemble_res = tokio::task::spawn_blocking(move || -> Result<(String, u64, String, PathBuf), (StatusCode, serde_json::Value)> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
 
-    let _ = std::fs::create_dir_all(&root);
-    let dest = crate::ui::dialogs::pick_unique_dest(&root, &meta.filename);
-    let final_name = dest
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| meta.filename.clone());
-    if std::fs::rename(&part_path, &dest).is_err() {
-        if let Err(e) = std::fs::copy(&part_path, &dest) {
-            return (
+        let staged_out = cdir_a.join("assembled.tmp");
+        let mut out_f = std::fs::File::create(&staged_out).map_err(|e| {
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Failed moving final file: {e}") })),
-            );
+                serde_json::json!({ "error": format!("Failed creating staged output: {e}") }),
+            )
+        })?;
+        let mut full_hasher = Sha256::new();
+        let mut buf = vec![0u8; STREAM_BUF_BYTES];
+        let mut total_written = 0u64;
+        let mut bad_chunks: Vec<u64> = Vec::new();
+
+        for idx in 0..meta_a.total_chunks {
+            let Some(entry) = meta_a.received.get(&idx) else {
+                bad_chunks.push(idx);
+                continue;
+            };
+            let Some(exp_len) = expected_chunk_len(meta_a.total_bytes, meta_a.chunk_size, idx) else {
+                bad_chunks.push(idx);
+                continue;
+            };
+            let cp = chunk_file_path(&cdir_a, idx);
+            let Ok(mut cf) = std::fs::File::open(&cp) else {
+                bad_chunks.push(idx);
+                continue;
+            };
+            let mut chunk_hasher = Sha256::new();
+            let mut chunk_read = 0u64;
+            loop {
+                let n = cf.read(&mut buf).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "error": format!("Read chunk {idx} failed: {e}") }),
+                    )
+                })?;
+                if n == 0 {
+                    break;
+                }
+                chunk_hasher.update(&buf[..n]);
+                full_hasher.update(&buf[..n]);
+                out_f.write_all(&buf[..n]).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        serde_json::json!({ "error": format!("Write assembled file failed: {e}") }),
+                    )
+                })?;
+                chunk_read += n as u64;
+            }
+            let got_chunk_sha = hex::encode(chunk_hasher.finalize());
+            if chunk_read != exp_len || !constant_time_eq_str(&got_chunk_sha, &entry.sha256) {
+                let _ = std::fs::remove_file(&cp);
+                bad_chunks.push(idx);
+            }
+            total_written += chunk_read;
         }
-        let _ = std::fs::remove_file(&part_path);
+        let _ = out_f.flush();
+        drop(out_f);
+
+        if !bad_chunks.is_empty() {
+            let _ = std::fs::remove_file(&staged_out);
+            let _guard = chunk_manifest_lock().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(mut m) = load_and_prune_manifest(&cdir_a) {
+                for b in &bad_chunks {
+                    m.received.remove(b);
+                }
+                let _ = save_manifest_atomic(&cdir_a, &m);
+            }
+            return Err((
+                StatusCode::CONFLICT,
+                serde_json::json!({
+                    "error": "One or more chunks failed verification — re-upload missing_chunks",
+                    "missing_chunks": bad_chunks,
+                }),
+            ));
+        }
+        if total_written != meta_a.total_bytes {
+            let _ = std::fs::remove_file(&staged_out);
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "error": "Assembled file size mismatch" }),
+            ));
+        }
+
+        let actual_sha = hex::encode(full_hasher.finalize());
+        if let Some(ref want_sha) = meta_a.expected_sha256
+            && !constant_time_eq_str(&actual_sha, want_sha)
+        {
+            let _ = std::fs::remove_dir_all(&cdir_a);
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::json!({ "error": "Final SHA-256 mismatch — discarded file" }),
+            ));
+        }
+
+        let _ = std::fs::create_dir_all(&root_a);
+        let dest = crate::ui::dialogs::pick_unique_dest(&root_a, &meta_a.filename);
+        let final_name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| meta_a.filename.clone());
+        if std::fs::rename(&staged_out, &dest).is_err() {
+            std::fs::copy(&staged_out, &dest).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({ "error": format!("Failed moving final file: {e}") }),
+                )
+            })?;
+            let _ = std::fs::remove_file(&staged_out);
+        }
+        // Remove hidden per-transfer chunk directory after successful commit
+        let _ = std::fs::remove_dir_all(&cdir_a);
+        Ok((final_name, total_written, actual_sha, dest))
+    })
+    .await;
+
+    match assemble_res {
+        Ok(Ok((final_name, actual_len, actual_sha, dest))) => {
+            let ext = dest
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp");
+            state.db.log_audit(
+                "file_received_chunked",
+                &format!("{final_name} ({actual_len} B, {} chunks)", meta.total_chunks),
+            );
+            let _ = state.tx_to_ui.send(ServerEvent::FileReceived {
+                transfer_id: Some(tid.clone()),
+                filename: final_name.clone(),
+                size_bytes: actual_len,
+                saved_path: dest.to_string_lossy().to_string(),
+                sha256: actual_sha.clone(),
+                is_image,
+            });
+            state.ctx.request_repaint();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "transfer_id": tid,
+                    "filename": final_name,
+                    "bytes": actual_len,
+                    "total_chunks": meta.total_chunks,
+                    "sha256": actual_sha,
+                    "verified": true,
+                })),
+            )
+        }
+        Ok(Err((code, val))) => (code, Json(val)),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Assemble task failed: {e}") })),
+        ),
     }
-    let _ = std::fs::remove_file(&meta_path);
-
-    let ext = dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let is_image = matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp");
-    state.db.log_audit("file_received_resumable", &format!("{final_name} ({actual_len} B)"));
-    let _ = state.tx_to_ui.send(ServerEvent::FileReceived {
-        transfer_id: Some(tid.clone()),
-        filename: final_name.clone(),
-        size_bytes: actual_len,
-        saved_path: dest.to_string_lossy().to_string(),
-        sha256: actual_sha.clone(),
-        is_image,
-    });
-    state.ctx.request_repaint();
-
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "transfer_id": tid,
-            "filename": final_name,
-            "bytes": actual_len,
-            "sha256": actual_sha,
-            "verified": true,
-        })),
-    )
 }
 
 async fn api_resumable_cancel(
@@ -1726,9 +2078,8 @@ async fn api_resumable_cancel(
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "Invalid transfer_id" })));
     };
     let root = state.download_dir.lock().map(|p| p.clone()).unwrap_or_else(|_| PathBuf::from("Downloads").join("RustLink"));
-    let pdir = partial_dir(&root);
-    let _ = std::fs::remove_file(pdir.join(format!("{tid}.part")));
-    let _ = std::fs::remove_file(pdir.join(format!("{tid}.json")));
+    let cdir = chunk_transfer_dir(&root, &tid);
+    let _ = std::fs::remove_dir_all(&cdir);
     let _ = state.tx_to_ui.send(ServerEvent::TransferCanceled { id: tid.clone() });
     state.ctx.request_repaint();
     (StatusCode::OK, Json(serde_json::json!({ "canceled": true, "transfer_id": tid })))
@@ -1739,7 +2090,9 @@ async fn api_upload(
     Query(q): Query<HashMap<String, String>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    let is_photo_preview = q.get("kind").map(|s| s.as_str()) == Some("photo_preview");
+    let kind_param = q.get("kind").map(|s| s.as_str()).unwrap_or("");
+    let is_photo_preview = kind_param == "photo_preview";
+    let is_screenshot = kind_param == "screenshot";
     let taken_at_ms = q
         .get("taken_ms")
         .and_then(|s| s.parse::<i64>().ok())
@@ -1789,6 +2142,12 @@ async fn api_upload(
                     saved_path: dest.to_string_lossy().to_string(),
                     taken_at_ms,
                 });
+            } else if is_screenshot {
+                state.db.log_audit("screenshot_received", &format!("{final_name} ({} bytes)", bytes.len()));
+                let _ = state.tx_to_ui.send(ServerEvent::ScreenshotReceived {
+                    filename: final_name.clone(),
+                    saved_path: dest.to_string_lossy().to_string(),
+                });
             } else {
                 let ext = dest
                     .extension()
@@ -1821,6 +2180,132 @@ async fn api_upload(
     (
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({ "error": "No file uploaded" })),
+    )
+}
+
+async fn api_camera_backup_check(
+    State(state): State<SharedServer>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let hashes: Vec<String> = body
+        .get("hashes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let needed: Vec<String> = hashes
+        .into_iter()
+        .filter(|h| !state.db.has_camera_backup(h))
+        .collect();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "needed": needed,
+            "total_backed_up": state.db.camera_backup_count(),
+        })),
+    )
+}
+
+async fn api_camera_backup_upload(
+    State(state): State<SharedServer>,
+    Query(q): Query<HashMap<String, String>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    let base_dir = state
+        .camera_backup_dir
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_else(|_| PathBuf::from("Pictures").join("RustLink Backup"));
+    let taken_ms = q.get("taken_ms").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+    let media_id = q.get("media_id").cloned().unwrap_or_default();
+    let expected_sha = q.get("sha256").map(|s| s.trim().to_ascii_lowercase());
+
+    let folder_month = if taken_ms > 0 {
+        chrono::DateTime::from_timestamp_millis(taken_ms)
+            .map(|dt| dt.with_timezone(&Local).format("%Y-%m").to_string())
+            .unwrap_or_else(|| Local::now().format("%Y-%m").to_string())
+    } else {
+        Local::now().format("%Y-%m").to_string()
+    };
+    let dir = base_dir.join(folder_month);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Cannot create backup directory" })),
+        );
+    }
+
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let raw_name = field.file_name().unwrap_or("photo.jpg").to_string();
+        let base_only = PathBuf::from(&raw_name)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "photo.jpg".into());
+        let safe_name = base_only.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let Ok(bytes) = field.bytes().await else {
+            continue;
+        };
+        let digest = sha256_hex(&bytes);
+        if let Some(ref exp) = expected_sha
+            && !exp.is_empty()
+            && !constant_time_eq_str(exp, &digest)
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "SHA-256 mismatch" })),
+            );
+        }
+        if state.db.has_camera_backup(&digest) {
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "deduped": true,
+                    "sha256": digest,
+                    "total_backed_up": state.db.camera_backup_count(),
+                })),
+            );
+        }
+        let default_dest = dir.join(&safe_name);
+        let dest = if default_dest.exists() {
+            if crate::platform::sha256_file_hex(&default_dest).as_deref() == Some(digest.as_str()) {
+                default_dest
+            } else {
+                crate::ui::dialogs::pick_unique_dest(&dir, &safe_name)
+            }
+        } else {
+            default_dest
+        };
+        let final_name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(safe_name);
+        if std::fs::write(&dest, &bytes).is_ok() {
+            let saved_str = dest.to_string_lossy().to_string();
+            let _ = state.db.record_camera_backup(&digest, &media_id, &final_name, &saved_str, bytes.len() as u64);
+            let total = state.db.camera_backup_count();
+            let _ = state.tx_to_ui.send(ServerEvent::CameraBackupProgress {
+                total_backed_up: total,
+                status: format!("Backed up {final_name}"),
+            });
+            state.ctx.request_repaint();
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "filename": final_name,
+                    "sha256": digest,
+                    "total_backed_up": total,
+                })),
+            );
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": "No media uploaded" })),
     )
 }
 
@@ -2219,15 +2704,70 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                         }
                     }
                     "notification" => {
+                        let key = v.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string();
                         let app_name = v.get("app_name").and_then(|x| x.as_str()).unwrap_or("App").to_string();
                         let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("Notification").to_string();
                         let body = v.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let can_reply = v.get("can_reply").and_then(|x| x.as_bool()).unwrap_or(false);
                         if app_name == "RustLink Mobile" && title == "Ring PC" {
                             let _ = state.tx_to_ui.send(ServerEvent::RingPc {
                                 device_name: body.clone(),
                             });
                         }
-                        let _ = state.tx_to_ui.send(ServerEvent::IncomingNotification { app_name, title, body });
+                        let _ = state.tx_to_ui.send(ServerEvent::IncomingNotification {
+                            key,
+                            app_name,
+                            title,
+                            body,
+                            can_reply,
+                        });
+                    }
+                    "notification_reply_result" => {
+                        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                        let reason = v.get("reason").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let _ = state.tx_to_ui.send(ServerEvent::NotificationReplyResult { id, ok, reason });
+                    }
+                    "phone_files_list" => {
+                        let folder = v.get("folder").and_then(|x| x.as_str()).unwrap_or("downloads").to_string();
+                        let error = v.get("error").and_then(|x| x.as_str()).map(|s| s.to_string());
+                        let files: Vec<PhoneFileEntry> = v
+                            .get("files")
+                            .cloned()
+                            .and_then(|arr| serde_json::from_value(arr).ok())
+                            .unwrap_or_default();
+                        let _ = state.tx_to_ui.send(ServerEvent::PhoneFilesList {
+                            folder,
+                            files,
+                            error,
+                        });
+                    }
+                    "phone_file_delete_result" => {
+                        let uri = v.get("uri").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+                        let reason = v.get("reason").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let _ = state.tx_to_ui.send(ServerEvent::PhoneFileDeleteResult {
+                            uri,
+                            name,
+                            ok,
+                            reason,
+                        });
+                    }
+                    "camera_backup_status" => {
+                        let status = v.get("status").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let _ = state.tx_to_ui.send(ServerEvent::CameraBackupProgress {
+                            total_backed_up: state.db.camera_backup_count(),
+                            status,
+                        });
+                    }
+                    "screenshot_error" => {
+                        let reason = v
+                            .get("reason")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("Screenshot failed on phone.")
+                            .to_string();
+                        let _ = state.tx_to_ui.send(ServerEvent::ScreenshotFailed { reason });
                     }
                     "clipboard" => {
                         if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
@@ -2357,6 +2897,7 @@ mod tests {
                 bt_mac: Some("02:00:00:00:00:01".into()),
             })),
             download_dir: Arc::new(Mutex::new(std::env::temp_dir())),
+            camera_backup_dir: Arc::new(Mutex::new(std::env::temp_dir().join("rl_cambak_test"))),
             photo_previews_dir: std::env::temp_dir().join("rl_previews_test"),
             db: db.clone(),
             tx_to_ui: tx,
@@ -2519,6 +3060,7 @@ mod tests {
             cert_fingerprint_hex: Arc::new(Mutex::new("aa".into())),
             host_endpoints: Arc::new(Mutex::new(HostEndpoints::default())),
             download_dir: Arc::new(Mutex::new(std::env::temp_dir())),
+            camera_backup_dir: Arc::new(Mutex::new(std::env::temp_dir().join("rl_cambak_test"))),
             photo_previews_dir: std::env::temp_dir().join("rl_previews_test"),
             db: db.clone(),
             tx_to_ui: tx,
@@ -2567,15 +3109,17 @@ mod tests {
         dev.id = "dev-r".into();
         db.save_device(&dev, Some(dev_tok)).unwrap();
 
-        // Override download dir? test_router uses temp_dir; use unique filename so parallel tests never collide.
-        let fname = format!("rl_resume_{}.bin", Uuid::new_v4().simple());
-        let data = b"Hello chunked resumable RustLink transfer payload! 0123456789ABCDEF".to_vec();
+        let fname = format!("rl_chunked_{}.bin", Uuid::new_v4().simple());
+        let chunk_sz: usize = 64 * 1024; // 64 KiB test chunks (4 chunks: 64k + 64k + 64k + 8k)
+        let total_len: usize = chunk_sz * 3 + 8192;
+        let data: Vec<u8> = (0..total_len).map(|i| ((i * 31 + 17) & 0xFF) as u8).collect();
         let full_sha = sha256_hex(&data);
-        let split = 25usize;
-        let part1 = &data[..split];
-        let part2 = &data[split..];
+        let c0 = &data[0..chunk_sz];
+        let c1 = &data[chunk_sz..chunk_sz * 2];
+        let c2 = &data[chunk_sz * 2..chunk_sz * 3];
+        let c3 = &data[chunk_sz * 3..total_len];
 
-        // 1. Init
+        // 1. Init with 64 KiB chunks (total_chunks = 4)
         let init_resp = app
             .clone()
             .oneshot(
@@ -2588,6 +3132,7 @@ mod tests {
                         serde_json::json!({
                             "filename": fname,
                             "total_bytes": data.len(),
+                            "chunk_size": chunk_sz,
                             "sha256": full_sha,
                         })
                         .to_string(),
@@ -2600,55 +3145,139 @@ mod tests {
         let init_json: serde_json::Value =
             serde_json::from_slice(&to_bytes(init_resp.into_body(), 4096).await.unwrap()).unwrap();
         let tid = init_json["transfer_id"].as_str().unwrap().to_string();
-        assert_eq!(init_json["offset"], 0);
+        assert_eq!(init_json["total_chunks"], 4);
+        assert_eq!(init_json["chunk_size"], chunk_sz as u64);
 
-        // 2. Upload chunk 1 with X-Chunk-SHA256
-        let c1_resp = app
+        // 2. Upload chunks OUT OF ORDER: chunk 2 first, then chunk 0
+        let r2 = app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset=0"))
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=2&total_chunks=4"))
                     .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
-                    .header("x-chunk-sha256", sha256_hex(part1))
-                    .body(Body::from(part1.to_vec()))
+                    .header("x-chunk-sha256", sha256_hex(c2))
+                    .body(Body::from(c2.to_vec()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(c1_resp.status(), StatusCode::OK);
+        assert_eq!(r2.status(), StatusCode::OK);
 
-        // 3. Gap offset must fail with 409 returning current offset
-        let gap_resp = app
+        let r0 = app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset=40"))
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=0&total_chunks=4"))
                     .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
-                    .body(Body::from(part2.to_vec()))
+                    .header("x-chunk-sha256", sha256_hex(c0))
+                    .body(Body::from(c0.to_vec()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(gap_resp.status(), StatusCode::CONFLICT);
+        assert_eq!(r0.status(), StatusCode::OK);
 
-        // 4. Resume chunk 2 at exact server offset
-        let c2_resp = app
+        // 3. Reject bad SHA-256 (422), wrong size (400), wrong total_chunks (409), premature complete (409)
+        let bad_sha = app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
-                    .uri(format!("/api/transfers/upload/{tid}/chunk?offset={split}"))
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=1&total_chunks=4"))
                     .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
-                    .body(Body::from(part2.to_vec()))
+                    .header("x-chunk-sha256", "0".repeat(64))
+                    .body(Body::from(c1.to_vec()))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(c2_resp.status(), StatusCode::OK);
+        assert_eq!(bad_sha.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-        // 5. Complete & verify SHA-256
+        let bad_size = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=1&total_chunks=4"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::from(vec![1u8; 1024]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_size.status(), StatusCode::BAD_REQUEST);
+
+        let bad_total = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=1&total_chunks=9"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::from(c1.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_total.status(), StatusCode::CONFLICT);
+
+        let early_done = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/complete"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(early_done.status(), StatusCode::CONFLICT);
+        let early_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(early_done.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(early_json["missing_chunks"], serde_json::json!([1, 3]));
+
+        // 4. Verify hidden chunk folder holds verified chunk files on disk
+        let cdir = chunk_transfer_dir(&std::env::temp_dir(), &tid);
+        assert!(chunk_file_path(&cdir, 0).exists());
+        assert!(chunk_file_path(&cdir, 2).exists());
+        assert!(!chunk_file_path(&cdir, 1).exists());
+
+        // 5. Upload remaining chunks 1 and 3 (last partial chunk)
+        let r1 = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=1&total_chunks=4"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .header("x-chunk-sha256", sha256_hex(c1))
+                    .body(Body::from(c1.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        let r3 = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/transfers/upload/{tid}/chunk?index=3&total_chunks=4"))
+                    .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
+                    .header("x-chunk-sha256", sha256_hex(c3))
+                    .body(Body::from(c3.to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+
+        // 6. Combine chunks & verify final SHA-256 + hidden temp cleanup
         let done_resp = app
             .clone()
             .oneshot(
@@ -2665,8 +3294,10 @@ mod tests {
         let done_json: serde_json::Value =
             serde_json::from_slice(&to_bytes(done_resp.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(done_json["sha256"].as_str(), Some(full_sha.as_str()));
+        assert_eq!(done_json["total_chunks"], 4);
+        assert!(!cdir.exists(), "hidden chunk folder must be removed after assembly");
 
-        // Clean up delivered file & stage as outgoing to test HTTP Range 206 download
+        // 7. Clean up delivered file & verify HTTP Range 206 download
         let delivered = std::env::temp_dir().join(done_json["filename"].as_str().unwrap());
         let tr_item = crate::state::FileTransferItem {
             id: tid.clone(),
@@ -2683,24 +3314,25 @@ mod tests {
         };
         db.save_transfer(&tr_item, Some(&full_sha)).unwrap();
 
+        let range_start = chunk_sz * 3;
         let range_resp = app
             .oneshot(
                 axum::http::Request::builder()
                     .method("GET")
                     .uri(format!("/api/files/{tid}"))
                     .header(header::AUTHORIZATION, format!("Bearer {dev_tok}"))
-                    .header(header::RANGE, format!("bytes={split}-"))
+                    .header(header::RANGE, format!("bytes={range_start}-"))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
         assert_eq!(range_resp.status(), StatusCode::PARTIAL_CONTENT);
-        let range_bytes = to_bytes(range_resp.into_body(), 4096).await.unwrap();
-        assert_eq!(&range_bytes[..], part2);
+        let range_bytes = to_bytes(range_resp.into_body(), 16384).await.unwrap();
+        assert_eq!(&range_bytes[..], c3);
 
         let _ = std::fs::remove_file(&delivered);
-        let _ = std::fs::remove_dir_all(partial_dir(&std::env::temp_dir()));
+        let _ = std::fs::remove_dir(chunk_root_dir(&std::env::temp_dir()));
         drop(db);
         cleanup_db(&tmp_db);
     }
@@ -2824,6 +3456,7 @@ mod tests {
             cert_fingerprint_hex: Arc::new(Mutex::new("aabb".into())),
             host_endpoints: Arc::new(Mutex::new(HostEndpoints { endpoints: vec![], bt_mac: None })),
             download_dir: Arc::new(Mutex::new(std::env::temp_dir())),
+            camera_backup_dir: Arc::new(Mutex::new(std::env::temp_dir().join("rl_cambak_evt"))),
             photo_previews_dir: std::env::temp_dir().join("rl_previews_evt"),
             db: db.clone(),
             tx_to_ui: tx,
@@ -2874,6 +3507,50 @@ mod tests {
         let j_stop = serde_json::to_value(DesktopCommand::StopScreenCast { request_id: Some("abc".into()) }).unwrap();
         assert_eq!(j_stop["type"], "stop_screen_cast");
         assert_eq!(j_stop["request_id"], "abc");
+
+        // Verify notification defaults can_reply=false and preserves Android sbn.key
+        handle_ws_text_message(
+            r#"{"type":"notification","key":"0|com.lgeha.nuts|1|null|10200","app_name":"LG ThinQ","title":"LG ThinQ","body":"Cycle finished"}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::IncomingNotification { key, app_name, can_reply, .. } => {
+                assert_eq!(key, "0|com.lgeha.nuts|1|null|10200");
+                assert_eq!(app_name, "LG ThinQ");
+                assert!(!can_reply);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Verify replyable notification preserves can_reply=true
+        handle_ws_text_message(
+            r#"{"type":"notification","key":"0|com.whatsapp|9|tag|10123","app_name":"WhatsApp","title":"Test","body":"Hi","can_reply":true}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::IncomingNotification { key, can_reply, .. } => {
+                assert_eq!(key, "0|com.whatsapp|9|tag|10123");
+                assert!(can_reply);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Verify notification_reply_result reports failure honestly
+        handle_ws_text_message(
+            r#"{"type":"notification_reply_result","id":"0|com.whatsapp|9|tag|10123","ok":false,"reason":"Dismissed"}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::NotificationReplyResult { id, ok, reason } => {
+                assert_eq!(id, "0|com.whatsapp|9|tag|10123");
+                assert!(!ok);
+                assert_eq!(reason, "Dismissed");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
 
         drop(db);
         cleanup_db(&tmp_db);

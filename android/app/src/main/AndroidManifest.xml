@@ -90,6 +90,12 @@
             android:theme="@style/Theme.RustLink.Trampoline" />
 
         <activity
+            android:name=".ui.ScannerActivity"
+            android:exported="false"
+            android:label="Scan to PC"
+            android:screenOrientation="portrait" />
+
+        <activity
             android:name=".ui.ProcessTextActivity"
             android:excludeFromRecents="true"
             android:exported="true"

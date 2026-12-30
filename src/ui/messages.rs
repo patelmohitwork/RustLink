@@ -132,10 +132,11 @@ pub fn render_messages(
                     if st.show_new_chat {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.add(
+                            ui.add_sized(
+                                egui::vec2((ui.available_width() - 62.0).max(90.0), crate::theme::CONTROL_H),
                                 egui::TextEdit::singleline(&mut st.new_chat_target)
                                     .hint_text("Name or number...")
-                                    .desired_width((ui.available_width() - 62.0).max(90.0)),
+                                    .align(egui::Align2::LEFT_CENTER),
                             );
                             if primary_button(ui, "Start", p).clicked() && !st.new_chat_target.trim().is_empty() {
                                 let tgt = st.new_chat_target.trim().to_string();
@@ -552,20 +553,37 @@ pub fn render_messages(
                                     },
                                 );
 
-                                // Right-aligned crisp Send button matching icon height
+                                // Right-aligned crisp Send button with independently centered icon & text
                                 let send_fill = if can_send { p.accent } else { p.bg_card_hover };
                                 let send_fg = if can_send { p.text_on_accent } else { p.text_muted };
-                                let send_resp = ui.add(
-                                    egui::Button::new(semibold(
-                                        format!("{}  Send", if has_icons { icons::SEND } else { ">" }),
-                                        12.5,
-                                        send_fg,
-                                    ))
-                                    .fill(send_fill)
-                                    .stroke(if can_send { Stroke::NONE } else { Stroke::new(1.0, p.border) })
-                                    .corner_radius(CornerRadius::same(8))
-                                    .min_size(egui::vec2(send_w, 32.0)),
+                                let (sr, send_resp) = ui.allocate_exact_size(egui::vec2(send_w, 32.0), egui::Sense::click());
+                                send_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_send, "Send message"));
+                                ui.painter().rect(
+                                    sr,
+                                    CornerRadius::same(8),
+                                    if can_send && send_resp.hovered() { p.accent_hover } else { send_fill },
+                                    if can_send { Stroke::NONE } else { Stroke::new(1.0, p.border) },
+                                    egui::StrokeKind::Inside,
                                 );
+                                let ig = ui.painter().layout_no_wrap(
+                                    if has_icons { icons::SEND } else { ">" }.to_string(),
+                                    if has_icons {
+                                        egui::FontId::new(13.0, egui::FontFamily::Name("icons".into()))
+                                    } else {
+                                        egui::FontId::new(12.5, egui::FontFamily::Name("semibold".into()))
+                                    },
+                                    send_fg,
+                                );
+                                let tg = ui.painter().layout_no_wrap(
+                                    "Send".into(),
+                                    egui::FontId::new(12.5, egui::FontFamily::Name("semibold".into())),
+                                    send_fg,
+                                );
+                                let gap = 6.0;
+                                let iw = ig.size().x;
+                                let sx = sr.center().x - (iw + gap + tg.size().x) * 0.5;
+                                ui.painter().galley(egui::pos2(sx, sr.center().y - ig.rect.center().y), ig, send_fg);
+                                ui.painter().galley(egui::pos2(sx + iw + gap, sr.center().y - tg.rect.center().y), tg, send_fg);
                                 if send_resp.on_hover_cursor(if can_send { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked() && can_send {
                                     trigger_send = true;
                                 }

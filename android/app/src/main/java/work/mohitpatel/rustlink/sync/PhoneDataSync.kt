@@ -459,4 +459,229 @@ object PhoneDataSync {
             dest.length() > 0L
         }.getOrDefault(false)
     }
+
+    /**
+     * #3 Remote Phone File Browser (Scoped Storage / MediaStore — no MANAGE_EXTERNAL_STORAGE).
+     */
+    fun listPhoneFiles(context: Context, folder: String): Pair<JSONArray, String?> {
+        val arr = JSONArray()
+        val key = folder.lowercase()
+        val collection: Uri
+        val selection: String?
+        val selectionArgs: Array<String>?
+        when (key) {
+            "downloads" -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    selection = null
+                    selectionArgs = null
+                } else {
+                    collection = MediaStore.Files.getContentUri("external")
+                    selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
+                    selectionArgs = arrayOf("%/Download/%")
+                }
+            }
+            "dcim" -> {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                    selectionArgs = arrayOf("DCIM/%")
+                } else {
+                    selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
+                    selectionArgs = arrayOf("%/DCIM/%")
+                }
+            }
+            "pictures" -> {
+                collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                    selectionArgs = arrayOf("Pictures/%")
+                } else {
+                    selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
+                    selectionArgs = arrayOf("%/Pictures/%")
+                }
+            }
+            "documents" -> {
+                collection = MediaStore.Files.getContentUri("external")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                    selectionArgs = arrayOf("Documents/%")
+                } else {
+                    selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
+                    selectionArgs = arrayOf("%/Documents/%")
+                }
+            }
+            "music" -> {
+                collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                selection = null
+                selectionArgs = null
+            }
+            else -> {
+                collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Files.getContentUri("external")
+                }
+                selection = null
+                selectionArgs = null
+            }
+        }
+
+        val proj = mutableListOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.DATE_MODIFIED
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            proj.add(MediaStore.MediaColumns.RELATIVE_PATH)
+        }
+
+        val err = runCatching {
+            context.contentResolver.query(
+                collection,
+                proj.toTypedArray(),
+                selection,
+                selectionArgs,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { c ->
+                val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val relIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                } else -1
+
+                var count = 0
+                while (c.moveToNext() && count < 200) {
+                    if (idIdx < 0) continue
+                    val id = c.getLong(idIdx)
+                    val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else "file_$id"
+                    if (name.isBlank()) continue
+                    val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                    val modSec = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                    val rel = if (relIdx >= 0) c.getString(relIdx).orEmpty() else ""
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    arr.put(
+                        JSONObject()
+                            .put("id", id.toString())
+                            .put("uri", uri.toString())
+                            .put("name", name)
+                            .put("size_bytes", size)
+                            .put("mime", mime)
+                            .put("modified_ms", modSec * 1000L)
+                            .put("relative_path", rel)
+                    )
+                    count++
+                }
+            }
+        }.exceptionOrNull()?.message
+
+        return arr to err
+    }
+
+    /**
+     * #22 Incremental Wi-Fi Camera Roll Auto-Backup (SHA-256 deduped on PC).
+     */
+    suspend fun runCameraRollBackup(
+        context: Context,
+        pc: PairedPc,
+        activeIp: String,
+        wifiOnly: Boolean,
+        onStatus: (String) -> Unit
+    ) {
+        if (!hasPerm(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+            !hasPerm(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+        ) {
+            onStatus("Grant Photos permission on phone to back up camera roll.")
+            return
+        }
+        if (wifiOnly) {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val isWifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            if (!isWifi) {
+                onStatus("Waiting for Wi-Fi connection before backing up photos.")
+                return
+            }
+        }
+
+        data class LocalPhoto(val id: Long, val uri: Uri, val name: String, val takenMs: Long, val sha256: String)
+
+        val candidates = mutableListOf<LocalPhoto>()
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(
+                    MediaStore.Images.Media._ID,
+                    MediaStore.Images.Media.DISPLAY_NAME,
+                    MediaStore.Images.Media.DATE_TAKEN,
+                    MediaStore.Images.Media.DATE_MODIFIED
+                ),
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+            )?.use { c ->
+                var rows = 0
+                while (c.moveToNext() && rows < 120) {
+                    rows++
+                    val id = c.getLong(0)
+                    val name = c.getString(1)?.takeIf { it.isNotBlank() } ?: "IMG_$id.jpg"
+                    val taken = c.getLong(2).takeIf { it > 0L } ?: (c.getLong(3) * 1000L)
+                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    val sha = runCatching {
+                        md.reset()
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                md.update(buf, 0, n)
+                            }
+                            md.digest().joinToString("") { "%02x".format(it) }
+                        }
+                    }.getOrNull() ?: continue
+                    candidates.add(LocalPhoto(id, uri, name, taken, sha))
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            onStatus("No photos found on phone.")
+            return
+        }
+
+        val needed = RustLinkClient.checkCameraBackupHashes(pc, activeIp, candidates.map { it.sha256 })
+            .getOrElse {
+                onStatus("Camera backup check failed: ${it.message}")
+                return
+            }
+        val toUpload = candidates.filter { needed.contains(it.sha256.lowercase()) }
+        if (toUpload.isEmpty()) {
+            onStatus("All ${candidates.size} recent photos are already backed up.")
+            return
+        }
+        var done = 0
+        for (item in toUpload) {
+            onStatus("Backing up ${done + 1}/${toUpload.size}: ${item.name}")
+            val ok = RustLinkClient.uploadCameraBackupUri(
+                pc,
+                activeIp,
+                context.contentResolver,
+                item.uri,
+                item.name,
+                item.sha256,
+                item.id.toString(),
+                item.takenMs
+            ).isSuccess
+            if (ok) done++
+        }
+        onStatus("Backup complete: $done new photo(s) saved.")
+    }
 }

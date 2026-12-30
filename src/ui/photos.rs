@@ -271,7 +271,7 @@ pub fn render_photos(
             let mut go_back = false;
             egui::Frame::new().fill(p.bg_window).inner_margin(egui::Margin::symmetric(24, 20)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if secondary_button(ui, format!("{} Back to gallery", if has_icons { icons::BACK } else { "←" }), p).clicked() {
+                    if crate::theme::secondary_icon_button(ui, icons::BACK, "←", "Back to gallery", has_icons, p).clicked() {
                         go_back = true;
                         return;
                     }
@@ -410,20 +410,21 @@ pub fn render_photos(
                     let ph = &data.photos[idx];
                     let res_label = if let Some((fid, _, fw, fh, _)) = &st.full_tex {
                         if fid == &sel_id {
-                            format!("{fw}×{fh} full")
+                            format!("{fw}×{fh}")
                         } else {
                             "preview".into()
                         }
                     } else {
-                        "loading…".into()
+                        "preview".into()
                     };
                     ui.add_space(8.0);
-                    ui.label(
-                        mono(
-                            format!("{}×{} ({res_label})  •  {}  •  {}  •  {}°", ph.width, ph.height, format_bytes(ph.size_bytes), relative_time(ph.taken_at), ph.rotation_deg),
+                    ui.add(
+                        egui::Label::new(mono(
+                            format!("{res_label}  •  {}  •  {}  •  {}°", format_bytes(ph.size_bytes), relative_time(ph.taken_at), ph.rotation_deg),
                             11.5,
                             p.text_secondary,
-                        ),
+                        ))
+                        .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, format!("Next {}", if has_icons { icons::CHEVRON_RIGHT } else { ">" }), p).clicked() {
@@ -495,7 +496,7 @@ pub fn render_photos(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if secondary_button(ui, format!("{}  Import photo", if has_icons { icons::ADD } else { "+" }), p).clicked() {
+                if crate::theme::secondary_icon_button(ui, icons::ADD, "+", "Import photo", has_icons, p).clicked() {
                     if let Some(files) = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
                         .pick_files()

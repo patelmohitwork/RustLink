@@ -201,6 +201,13 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
+            ACTION_COPY_PC_TEXT -> {
+                val txt = intent.getStringExtra(EXTRA_COPY_TEXT).orEmpty()
+                if (txt.isNotEmpty()) {
+                    AppUtils.setClipboardText(this, txt)
+                    toast("Copied text from PC")
+                }
+            }
             Intent.ACTION_VIEW -> {
                 intent.dataString?.let {
                     showScreen(Screen.QR)
@@ -458,6 +465,9 @@ class MainActivity : AppCompatActivity() {
         }
         b.btnSendFile.setOnClickListener { pickFileLauncher.launch(arrayOf("*/*")) }
         b.btnSendPhoto.setOnClickListener { pickPhotoLauncher.launch("image/*") }
+        b.btnScanDoc.setOnClickListener {
+            startActivity(Intent(this, ScannerActivity::class.java))
+        }
         b.btnSendUrl.setOnClickListener {
             val input = EditText(this).apply {
                 hint = "https://example.com"
@@ -1381,5 +1391,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        const val ACTION_COPY_PC_TEXT = "work.mohitpatel.rustlink.COPY_PC_TEXT"
+        const val EXTRA_COPY_TEXT = "extra_copy_text"
     }
 }

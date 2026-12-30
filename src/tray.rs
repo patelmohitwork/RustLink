@@ -5,6 +5,7 @@
 pub enum TrayAction {
     ShowMain,
     OpenControlScreen,
+    TakeScreenshot,
     ToggleStartup,
     ShareFiles,
     ClipboardChanged,
@@ -63,6 +64,8 @@ mod imp {
     const NIF_MESSAGE: UINT = 0x0000_0001;
     const NIF_ICON: UINT = 0x0000_0002;
     const NIF_TIP: UINT = 0x0000_0004;
+    const NIF_INFO: UINT = 0x0000_0010;
+    const NIIF_INFO: DWORD = 0x0000_0001;
 
     const MF_STRING: UINT = 0x0000_0000;
     const MF_SEPARATOR: UINT = 0x0000_0800;
@@ -79,6 +82,7 @@ mod imp {
 
     const IDM_OPEN: usize = 1001;
     const IDM_CONTROL: usize = 1002;
+    const IDM_SCREENSHOT: usize = 1005;
     const IDM_STARTUP: usize = 1003;
     const IDM_QUIT: usize = 1004;
 
@@ -218,11 +222,37 @@ mod imp {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn write_tip(dst: &mut [u16; 128], text: &str) {
+    static GLOBAL_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    fn write_u16_buf<const N: usize>(dst: &mut [u16; N], text: &str) {
         dst.fill(0);
-        for (i, ch) in text.encode_utf16().take(127).enumerate() {
+        let mut i = 0usize;
+        for ch in text.encode_utf16() {
+            if i + 1 >= N {
+                break;
+            }
             dst[i] = ch;
+            i += 1;
         }
+    }
+
+    pub fn show_balloon(title: &str, body: &str) {
+        let hwnd = GLOBAL_TRAY_HWND.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let mut nid = new_nid(hwnd);
+        nid.u_flags = NIF_INFO;
+        nid.dw_info_flags = NIIF_INFO;
+        write_u16_buf(&mut nid.sz_info_title, title);
+        write_u16_buf(&mut nid.sz_info, body);
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
+    fn write_tip(dst: &mut [u16; 128], text: &str) {
+        write_u16_buf(dst, text);
     }
 
     fn new_nid(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -413,12 +443,14 @@ mod imp {
         }
         let s_open = to_wide("Open RustLink");
         let s_ctrl = to_wide("Control screen");
+        let s_shot = to_wide("Capture phone screenshot");
         let s_start = to_wide("Start with Windows");
         let s_quit = to_wide("Quit RustLink");
         unsafe {
             AppendMenuW(menu, MF_STRING, IDM_OPEN, s_open.as_ptr());
             SetMenuDefaultItem(menu, IDM_OPEN as UINT, MF_BYCOMMAND);
             AppendMenuW(menu, MF_STRING, IDM_CONTROL, s_ctrl.as_ptr());
+            AppendMenuW(menu, MF_STRING, IDM_SCREENSHOT, s_shot.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             let flag = MF_STRING | if startup_checked { MF_CHECKED } else { MF_UNCHECKED };
             AppendMenuW(menu, flag, IDM_STARTUP, s_start.as_ptr());
@@ -469,6 +501,10 @@ mod imp {
                         }
                         IDM_CONTROL => {
                             let _ = ctx.tx.send(TrayAction::OpenControlScreen);
+                            ctx.egui_ctx.request_repaint();
+                        }
+                        IDM_SCREENSHOT => {
+                            let _ = ctx.tx.send(TrayAction::TakeScreenshot);
                             ctx.egui_ctx.request_repaint();
                         }
                         IDM_STARTUP => {
@@ -638,6 +674,7 @@ mod imp {
                         return;
                     }
                     tray_hwnd_t.store(hwnd, Ordering::SeqCst);
+                    GLOBAL_TRAY_HWND.store(hwnd, Ordering::SeqCst);
 
                     let mut nid = new_nid(hwnd);
                     nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -738,6 +775,7 @@ mod imp {
 
     impl Drop for TrayHandle {
         fn drop(&mut self) {
+            GLOBAL_TRAY_HWND.store(0, Ordering::SeqCst);
             let hwnd = self.tray_hwnd.load(Ordering::SeqCst);
             if hwnd != 0 {
                 unsafe {
@@ -759,6 +797,7 @@ mod imp {
     use super::TrayAction;
 
     pub fn signal_existing_share() {}
+    pub fn show_balloon(_title: &str, _body: &str) {}
 
     pub struct SingleInstanceGuard;
 
@@ -801,4 +840,4 @@ mod imp {
     }
 }
 
-pub use imp::{signal_existing_share, SingleInstanceGuard, TrayHandle};
+pub use imp::{show_balloon, signal_existing_share, SingleInstanceGuard, TrayHandle};

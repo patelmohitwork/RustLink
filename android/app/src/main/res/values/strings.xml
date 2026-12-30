@@ -4,5 +4,5 @@
     <string name="share_with_rustlink">Share with RustLink</string>
     <string name="send_to_pc_clipboard">Send to PC</string>
     <string name="tile_send_clipboard">Send clipboard</string>
-    <string name="accessibility_service_desc">Optional wireless touch, swipe, and Back/Home/Recents control while actively screen-casting to your paired Windows PC.</string>
+    <string name="accessibility_service_desc">Optional wireless touch, typing into the focused field, Back/Home/Recents, and 1-click screenshot control while paired with your Windows PC. No background screen reading.</string>
 </resources>
