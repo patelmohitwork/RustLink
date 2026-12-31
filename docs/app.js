@@ -12,7 +12,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-Setup-x64.exe`,
         label: "Windows 10/11 (x64) · Setup Installer",
         desc: "Inno Setup installer (per-user by default, optional desktop shortcut & startup entry, AUMID toast registration).",
-        sha256: ""
+        sha256: "911027fd38444f570e4d72d6fe8ee056fb7f2141ddfae64e4fc507c9475d8edf"
       },
       {
         name: "RustLink-v0.4.5-windows-x64.zip",
@@ -20,7 +20,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Portable Zip",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
-        sha256: ""
+        sha256: "4a86f678e6cf9c4181a2f4ffd9e0b215611969244eacf485d63733cec195794d"
       },
       {
         name: "rustlink.exe",
@@ -28,7 +28,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
-        sha256: ""
+        sha256: "1548d313472a4bfb2e47325c01c6a1455373a20940898d5921913d0f3b567695"
       },
       {
         name: "RustLink-v0.4.5-android-universal.apk",
@@ -36,7 +36,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
-        sha256: ""
+        sha256: "20c888d59ecfe3171db5cca4a02e248f233b387ac0dc816bef6f593dd523b0c4"
       },
       {
         name: "SHA256SUMS.txt",
@@ -62,11 +62,13 @@
     { area: "windows", title: "Low-memory glow + DX12 VM fallback", desc: "Runs OpenGL (glow) at ~54 MB RAM on real GPUs with LTO, single thumbnail worker, and 36-texture LRU cache, and auto-falls back to DX12/WARP (wgpu) on Hyper-V VMs, RDP, or Basic Display Adapters lacking OpenGL 2.0+.", tags: ["Windows", "54 MB RAM"] },
     { area: "windows", title: "Persistent system tray & single-instance guard", desc: "Stays running in the tray until shutdown via Local\\RustLinkSingleInstance, optional Windows startup entry (off by default), and WM_QUERYENDSESSION handling.", tags: ["Windows", "Tray"] },
     { area: "windows", title: "Messages with auto mark-as-read", desc: "Opening a thread marks it read persistently on PC until a newer message arrives and dismisses the matching notification on Android.", tags: ["Windows", "Android"] },
-    { area: "windows", title: "Calls history, dialer & Ring PC alert", desc: "Filterable call log, contact-matched dialer keypad, native Android call handoff, and a pulsing Ringing this PC overlay with looping winmm.dll alert audio.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Live call controls, Android 15 caller ID & HFP routing", desc: "Answer/Decline, Mute ringer/mic (MODIFY_AUDIO_SETTINGS), and To PC / To phone Bluetooth Hands-Free (HFP/SCO) audio routing with honest failure alerts, PHONE_STATE caller number delivery on Android 12–15, plus filterable call history, dialer keypad, and Ring PC alert.", tags: ["Windows", "Android", "Calls"] },
     { area: "windows", title: "Photos lazy preview grid & real date sort", desc: "Aspect-preserved 280 px previews, lazy full-res lightbox, DATE_TAKEN + filename date fallback sorting, drag-and-drop import/send, rotate, zoom, and delete confirmation.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Apps & wireless MediaProjection screen cast", desc: "Synced app icons, app launch, and a floating Control screen window streaming ~30 fps over pinned /ws/screen (no USB/ADB or PNG fallback), with optional AccessibilityService touch, explicit Stopped/Requesting/Live/Paused/Error states, and cancel-safe request IDs.", tags: ["Windows", "Android"] },
-    { area: "windows", title: "Indexed hidden chunked transfers (16 MiB) & Share shortcut", desc: "16 MiB default chunked uploads (32 MiB ceiling) staged on disk inside hidden .rustlink_chunks folders (FILE_ATTRIBUTE_HIDDEN) with per-chunk index, size, and SHA-256 verification, out-of-order resume, 64 KiB streaming assembly and hashing (zero full-file RAM spike), HTTP Range downloads, and Share with RustLink targets.", tags: ["Windows", "Android"] },
-    { area: "windows", title: "Live notification progress bars", desc: "Native Windows Toast adaptive <progress> bars updated silently in place (Tag/Group + NotificationData on a FIFO worker thread) plus a low-importance Android transfer channel with inline Pause/Resume and Cancel buttons.", tags: ["Windows", "Android"] },
+    { area: "windows", title: "Fast 2× parallel chunked transfers (30–40 MB/s on 5 GHz)", desc: "8 MiB Wi-Fi / 16 MiB USB Direct chunks staged in hidden .rustlink_chunks folders (FILE_ATTRIBUTE_HIDDEN) with TCP_NODELAY, off-thread SHA-256 verification, 256 KiB live streaming progress every 150 ms, hourly stale chunk GC, encrypted persistent upload queue, HTTP Range downloads, and Share with RustLink targets.", tags: ["Windows", "Android", "Fast"] },
+    { area: "windows", title: "Native WinRT toasts & live progress bars", desc: "Direct WinRT Toast API (windows 0.62.2, zero PowerShell spawn) with interactive Copy OTP button and silent adaptive <progress> bars, plus a low-importance Android transfer channel with inline Pause/Resume and Cancel buttons.", tags: ["Windows", "Android"] },
+    { area: "security", title: "Notification deduplication DB & PackageInstaller OTA", desc: "Privacy-safe SHA-256 deduplication tables on both PC (notification_seen) and Android (rustlink_notif_dedupe.db) block repeat alerts across reconnects, while Android OTA updates install directly via PackageInstaller.Session with explicit status feedback.", tags: ["Security", "Android", "OTA"] },
+    { area: "windows", title: "Clickable Health & Phone Permissions panel", desc: "Android reports exact bluetooth_state and 12 permission flags in every hello packet so PC displays self-diagnosing status with Send prompt to phone and Copy diagnostics actions.", tags: ["Windows", "Android"] },
     { area: "windows", title: "Guest Web Send link & remote phone file browser", desc: "Share an ephemeral QR upload page (port+1, 24-hex CSPRNG token, 15/30/60 min expiry, 250 MB cap) for guests without the app, and browse/download/delete phone MediaStore files right from Windows.", tags: ["Windows", "Android"] },
     { area: "android", title: "One-click phone screenshot & Phone-as-Scanner", desc: "Take phone screenshots via Android 11+ AccessibilityService (Shot, tray menu, or Ctrl+Shift+S), scan barcodes straight to PC clipboard, or scan documents to crisp PDF/PNG offline via ML Kit.", tags: ["Android", "Windows"] },
     { area: "security", title: "Encrypted .rlbak backup & Wi-Fi Camera Roll backup", desc: "Export/restore AES-256-GCM .rlbak archives (optional passphrase or DPAPI Vault key) plus portable VCF/JSON/CSV files with preview-before-restore, and auto-back up Camera Roll photos over Wi-Fi.", tags: ["Security", "Windows", "Android"] },
@@ -91,17 +93,14 @@
   ];
 
   const ROADMAP = [
-    { group: "high", title: "Android release keystore signing", desc: "Document custom production keystore setup (without committing secrets) so future APK updates never trigger key-change reinstalls or Play Protect warnings.", tags: ["High Priority", "Android"] },
-    { group: "high", title: "Large-file (100 MB–2 GB) field benchmarks", desc: "Stress-test multi-hundred-MB and 2 GB resumable transfers end-to-end across real Wi-Fi and Tailscale links.", tags: ["High Priority", "Desktop", "Android"] },
-    { group: "desktop", title: "Native WinRT toast notifications", desc: "Replace PowerShell-invoked Windows toast alerts with direct WinRT / windows-rs calls for zero spawn latency.", tags: ["Desktop"] },
-    { group: "desktop", title: "MSI/Inno installer, Scoop & winget", desc: "Inno Setup script, Scoop manifest, and winget manifests are drafted in packaging/ — still needs code signing, published setup exe, and repo submissions.", tags: ["Desktop", "Distribution"] },
+    { group: "high", title: "Large-file (100 MB–2 GB) field benchmarks", desc: "Stress-test multi-hundred-MB and 2 GB resumable transfers end-to-end across real 5 GHz Wi-Fi, USB Direct, and Tailscale links (30–40 MB/s verified on 5 GHz Wi-Fi 6).", tags: ["High Priority", "Desktop", "Android"] },
+    { group: "desktop", title: "Scoop & winget submissions + code signing", desc: "Inno Setup Setup-x64.exe is now automated in CI; Scoop and winget manifests are updated in packaging/ — still needs code signing certificate and upstream PR submissions.", tags: ["Desktop", "Distribution"] },
     { group: "desktop", title: "Multi-device switching polish", desc: "Improve managing multiple paired phones concurrently with per-device preferences and connection history.", tags: ["Desktop"] },
-    { group: "desktop", title: "Classic Bluetooth HFP audio routing", desc: "Route active phone call audio (microphone and speakers) through Windows over Bluetooth Hands-Free Profile.", tags: ["Desktop", "Bluetooth"] },
     { group: "desktop", title: "Modern Windows 11 Share flyout", desc: "Optional signed MSIX sparse package so Share with RustLink appears directly in the modern Share sheet instead of only Send to.", tags: ["Desktop"] },
+    { group: "android", title: "Field-verify live BT HFP voice audio", desc: "Call routing commands and Android 15 caller ID passed 10/10 emulator checks; still needs live two-way voice confirmation on Windows Hands-Free HF Audio.", tags: ["Android", "Bluetooth"] },
     { group: "android", title: "Optional IME companion for zero-tap copy", desc: "Investigate an optional standalone InputMethodService companion for users who want zero-tap phone → PC clipboard sync without root.", tags: ["Android"] },
     { group: "android", title: "OEM Bluetooth IP-change hardening", desc: "Test and tighten automatic RFCOMM IP updates across Pixel, Samsung One UI, Xiaomi HyperOS, and OnePlus ColorOS.", tags: ["Android", "Bluetooth"] },
     { group: "android", title: "Optional default-SMS role evaluation", desc: "Evaluate full content://sms read=1 marking for users willing to assign the default SMS role (currently cancels mirrored notifications).", tags: ["Android"] },
-    { group: "android", title: "Android automated unit tests", desc: "Add unit tests for PairingPayload, EndpointProber, clipboard timestamp conflicts, and SecureStore serialization.", tags: ["Android", "Testing"] },
     { group: "platforms", title: "iOS companion app", desc: "Desktop schema and UI include iOS placeholders, but no native iOS companion app exists yet.", tags: ["Platforms"] },
     { group: "platforms", title: "Linux & macOS desktop support", desc: "Replace non-Windows stubs for system tray, clipboard listener, startup registration, Share menu, and Bluetooth discovery.", tags: ["Platforms"] },
     { group: "platforms", title: "Protocol & troubleshooting docs", desc: "Publish docs/PROTOCOL.md plus Tailscale setup, Windows Firewall, and OEM battery-optimization guides.", tags: ["Docs"] }
