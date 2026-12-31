@@ -2,6 +2,19 @@ plugins {
     id("com.android.application")
 }
 
+val releaseSigningVars = mapOf(
+    "ANDROID_KEYSTORE_PATH" to System.getenv("ANDROID_KEYSTORE_PATH"),
+    "ANDROID_KEYSTORE_PASSWORD" to System.getenv("ANDROID_KEYSTORE_PASSWORD"),
+    "ANDROID_KEY_ALIAS" to System.getenv("ANDROID_KEY_ALIAS"),
+    "ANDROID_KEY_PASSWORD" to System.getenv("ANDROID_KEY_PASSWORD"),
+)
+val configuredSigningVars = releaseSigningVars.filterValues { !it.isNullOrBlank() }
+if (configuredSigningVars.isNotEmpty() && configuredSigningVars.size < releaseSigningVars.size) {
+    val missing = releaseSigningVars.keys - configuredSigningVars.keys
+    throw GradleException("Incomplete release signing configuration; missing: ${missing.joinToString()}")
+}
+val hasReleaseSigning = configuredSigningVars.size == releaseSigningVars.size
+
 android {
     namespace = "work.mohitpatel.rustlink"
     compileSdk = 36
@@ -14,6 +27,17 @@ android {
         versionName = "0.4.0"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(configuredSigningVars["ANDROID_KEYSTORE_PATH"]))
+                storePassword = requireNotNull(configuredSigningVars["ANDROID_KEYSTORE_PASSWORD"])
+                keyAlias = requireNotNull(configuredSigningVars["ANDROID_KEY_ALIAS"])
+                keyPassword = requireNotNull(configuredSigningVars["ANDROID_KEY_PASSWORD"])
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -22,8 +46,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Keep debug signing so local sideload/install works out of the box
-            signingConfig = signingConfigs.getByName("debug")
+            // Use release keystore when signing env vars are provided (e.g. GitHub Actions);
+            // keep debug signing so local sideload/install works out of the box.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isMinifyEnabled = false
