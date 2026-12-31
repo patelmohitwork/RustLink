@@ -42,7 +42,8 @@ object PinnedTls {
         pinnedFingerprintHex: String,
         connectTimeoutMs: Long = 2000L,
         readTimeoutMs: Long = 15_000L,
-        writeTimeoutMs: Long = 30_000L
+        writeTimeoutMs: Long = 30_000L,
+        pingIntervalSeconds: Long = 25L
     ): OkHttpClient {
         val expectedBytes = hexToBytes(pinnedFingerprintHex)
         val trustManager = object : X509TrustManager {
@@ -81,7 +82,11 @@ object PinnedTls {
             .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .apply {
+                if (pingIntervalSeconds > 0L) {
+                    pingInterval(pingIntervalSeconds, TimeUnit.SECONDS)
+                }
+            }
             .retryOnConnectionFailure(false)
             .build()
     }

@@ -367,7 +367,13 @@ object RustLinkClient {
         isCanceled: () -> Boolean,
         onProgress: (bytesDone: Long, totalBytes: Long, speedBps: Long) -> Unit
     ): Result<UploadResult> = withContext(Dispatchers.IO) {
-        val client = PinnedTls.buildClient(pc.fpHex, connectTimeoutMs = 5000L, writeTimeoutMs = 60_000L, readTimeoutMs = 60_000L)
+        val client = PinnedTls.buildClient(
+            pc.fpHex,
+            connectTimeoutMs = 5000L,
+            writeTimeoutMs = 60_000L,
+            readTimeoutMs = 60_000L,
+            pingIntervalSeconds = 0L
+        )
         try {
             runCatching {
                 val totalBytes = runCatching {
@@ -380,8 +386,9 @@ object RustLinkClient {
                 val jsonMedia = "application/json; charset=utf-8".toMediaType()
                 val binMedia = "application/octet-stream".toMediaType()
 
-                // 1. Init or resume server-side hidden indexed chunk store (default 16 MiB chunks)
-                val preferredChunkSize = 16 * 1024 * 1024
+                // 1. Init or resume server-side hidden indexed chunk store:
+                // 16 MiB on USB Direct (127.0.0.1); 8 MiB on Wi-Fi/Tailscale for faster start & smaller retries.
+                val preferredChunkSize = if (activeIp == "127.0.0.1") 16 * 1024 * 1024 else 8 * 1024 * 1024
                 val initReq = Request.Builder()
                     .url("https://$activeIp:${pc.port}/api/transfers/upload/init")
                     .header("Authorization", "Bearer ${pc.deviceToken}")
@@ -419,12 +426,29 @@ object RustLinkClient {
                 val totalChunks = initInfo.second
                 val receivedChunks = initInfo.third.first
                 val bytesConfirmed = AtomicLong(initInfo.third.second)
+                val inFlightBytes = AtomicLong(0L)
                 val sentSinceStart = AtomicLong(0L)
+                val lastUiTickMs = AtomicLong(0L)
                 val startedMs = System.currentTimeMillis()
                 onProgress(bytesConfirmed.get(), totalBytes, 0L)
 
+                fun emitLiveProgress(force: Boolean = false) {
+                    val now = System.currentTimeMillis()
+                    if (!force) {
+                        val prev = lastUiTickMs.get()
+                        if (now - prev < 150L) return
+                        if (!lastUiTickMs.compareAndSet(prev, now)) return
+                    } else {
+                        lastUiTickMs.set(now)
+                    }
+                    val liveDone = (bytesConfirmed.get() + inFlightBytes.get()).coerceIn(0L, totalBytes)
+                    val liveSent = sentSinceStart.get() + inFlightBytes.get()
+                    val elapsedNow = ((now - startedMs).coerceAtLeast(100L)) / 1000.0
+                    onProgress(liveDone, totalBytes, (liveSent / elapsedNow).toLong())
+                }
+
                 // Bounded rendezvous channel + 2 upload workers saturates Wi-Fi/USB while keeping
-                // peak RAM <= 2 in-flight chunks (~32 MiB max at 16 MiB default chunk size).
+                // peak RAM <= 2 in-flight chunks (16 MiB on Wi-Fi, 32 MiB on USB Direct).
                 val parallelWorkers = if (totalChunks >= 2L && chunkSize <= 16 * 1024 * 1024) 2 else 1
                 val chunkChan = Channel<Triple<Long, ByteArray, Int>>(capacity = Channel.RENDEZVOUS)
                 val workerErr = AtomicReference<Throwable?>(null)
@@ -448,44 +472,76 @@ object RustLinkClient {
                                         md.update(chunkBytes, 0, filled)
                                         val chunkSha = md.digest().joinToString("") { "%02x".format(it) }
                                         val elapsedSec = ((System.currentTimeMillis() - startedMs).coerceAtLeast(100L)) / 1000.0
-                                        val speedHint = ((sentSinceStart.get() + filled) / elapsedSec).toLong()
-
-                                        val chunkReq = Request.Builder()
-                                            .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/chunk?index=$chunkIndex&total_chunks=$totalChunks&speed_bps=$speedHint")
-                                            .header("Authorization", "Bearer ${pc.deviceToken}")
-                                            .header("X-Chunk-SHA256", chunkSha)
-                                            .post(chunkBytes.toRequestBody(binMedia, 0, filled))
-                                            .build()
+                                        val speedHint = ((sentSinceStart.get() + inFlightBytes.get()) / elapsedSec).toLong()
 
                                         var attempt = 0
                                         var chunkOk = false
                                         while (!chunkOk && attempt < 3) {
                                             attempt += 1
-                                            client.newCall(chunkReq).execute().use { resp ->
-                                                val text = resp.body?.string().orEmpty()
-                                                when {
-                                                    resp.isSuccessful -> {
-                                                        val serverBytes = JSONObject(text).optLong("bytes_received", bytesConfirmed.get() + filled)
-                                                        val curSent = sentSinceStart.addAndGet(filled.toLong())
-                                                        val nextConfirmed = bytesConfirmed.updateAndGet { prev ->
-                                                            maxOf(prev, serverBytes).coerceIn(0L, totalBytes)
+                                            val chunkWritten = AtomicLong(0L)
+                                            val streamingBody = object : RequestBody() {
+                                                override fun contentType() = binMedia
+                                                override fun contentLength() = filled.toLong()
+                                                override fun writeTo(sink: BufferedSink) {
+                                                    var off = 0
+                                                    val stepMax = 256 * 1024
+                                                    while (off < filled) {
+                                                        if (workerErr.get() != null || isCanceled() || isPaused()) {
+                                                            throw java.io.IOException("Transfer interrupted")
                                                         }
-                                                        val elapsedNow = ((System.currentTimeMillis() - startedMs).coerceAtLeast(100L)) / 1000.0
-                                                        onProgress(nextConfirmed, totalBytes, (curSent / elapsedNow).toLong())
-                                                        chunkOk = true
+                                                        val n = minOf(stepMax, filled - off)
+                                                        sink.write(chunkBytes, off, n)
+                                                        off += n
+                                                        chunkWritten.addAndGet(n.toLong())
+                                                        inFlightBytes.addAndGet(n.toLong())
+                                                        emitLiveProgress()
                                                     }
-                                                    resp.code == 422 && attempt < 3 -> {
-                                                        // Retry automatically on chunk SHA-256 mismatch
-                                                    }
-                                                    resp.code == 409 -> {
-                                                        error("Chunk manifest mismatch at chunk $chunkIndex — tap Resume to resync")
-                                                    }
-                                                    attempt >= 3 -> error("Chunk $chunkIndex failed (HTTP ${resp.code})")
                                                 }
+                                            }
+                                            val chunkReq = Request.Builder()
+                                                .url("https://$activeIp:${pc.port}/api/transfers/upload/$transferId/chunk?index=$chunkIndex&total_chunks=$totalChunks&speed_bps=$speedHint")
+                                                .header("Authorization", "Bearer ${pc.deviceToken}")
+                                                .header("X-Chunk-SHA256", chunkSha)
+                                                .post(streamingBody)
+                                                .build()
+                                            try {
+                                                client.newCall(chunkReq).execute().use { resp ->
+                                                    val text = resp.body?.string().orEmpty()
+                                                    val streamed = chunkWritten.getAndSet(0L)
+                                                    inFlightBytes.addAndGet(-streamed)
+                                                    when {
+                                                        resp.isSuccessful -> {
+                                                            val serverBytes = JSONObject(text).optLong("bytes_received", bytesConfirmed.get() + filled)
+                                                            sentSinceStart.addAndGet(filled.toLong())
+                                                            bytesConfirmed.updateAndGet { prev ->
+                                                                maxOf(prev, serverBytes).coerceIn(0L, totalBytes)
+                                                            }
+                                                            emitLiveProgress(force = true)
+                                                            chunkOk = true
+                                                        }
+                                                        resp.code == 422 && attempt < 3 -> {
+                                                            emitLiveProgress(force = true)
+                                                        }
+                                                        resp.code == 409 -> {
+                                                            error("Chunk manifest mismatch at chunk $chunkIndex — tap Resume to resync")
+                                                        }
+                                                        attempt >= 3 -> error("Chunk $chunkIndex failed (HTTP ${resp.code})")
+                                                    }
+                                                }
+                                            } catch (t: Throwable) {
+                                                val leaked = chunkWritten.getAndSet(0L)
+                                                if (leaked != 0L) inFlightBytes.addAndGet(-leaked)
+                                                throw t
                                             }
                                         }
                                     } catch (t: Throwable) {
-                                        workerErr.compareAndSet(null, t)
+                                        if (isCanceled()) {
+                                            workerErr.compareAndSet(null, TransferCanceledException())
+                                        } else if (isPaused()) {
+                                            workerErr.compareAndSet(null, TransferPausedException())
+                                        } else {
+                                            workerErr.compareAndSet(null, t)
+                                        }
                                         break
                                     }
                                 }

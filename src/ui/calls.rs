@@ -391,10 +391,11 @@ pub fn trigger_call(data: &mut AppData, name: String, number: String) -> Option<
         number: if clean_num.is_empty() { number } else { clean_num },
         status: if has_live_lan { "Dialing on phone…".into() } else { "Starting via ADB…".into() },
         is_live: false,
+        ringing: false,
         started_at: Local::now(),
         muted: false,
         speaker: false,
-        on_pc: true,
+        on_pc: false,
         minimized: false,
     })
 }

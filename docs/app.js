@@ -2,46 +2,46 @@
   const REPO = "patelmohitwork/RustLink";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const FALLBACK_RELEASE = {
-    tag_name: "v0.4.4",
-    published_at: "2026-12-31T15:15:00Z",
-    html_url: `https://github.com/${REPO}/releases/tag/v0.4.4`,
+    tag_name: "v0.4.5",
+    published_at: "2026-12-31T17:15:00Z",
+    html_url: `https://github.com/${REPO}/releases/tag/v0.4.5`,
     assets: [
       {
-        name: "RustLink-v0.4.4-Setup-x64.exe",
-        size: 6200000,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-Setup-x64.exe`,
+        name: "RustLink-v0.4.5-Setup-x64.exe",
+        size: 7035530,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-Setup-x64.exe`,
         label: "Windows 10/11 (x64) · Setup Installer",
         desc: "Inno Setup installer (per-user by default, optional desktop shortcut & startup entry, AUMID toast registration).",
-        sha256: "059990f2f49e4dfc22ac2d2d9c34709662d8b7a8c9122aaad9775f4ee0eabbc0"
+        sha256: ""
       },
       {
-        name: "RustLink-v0.4.4-windows-x64.zip",
+        name: "RustLink-v0.4.5-windows-x64.zip",
         size: 6875116,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-windows-x64.zip`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Portable Zip",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
-        sha256: "47c575786d3baca2a518df2cdfe0116eedadd05f4d2273d4cd37d1c169c863b3"
+        sha256: ""
       },
       {
         name: "rustlink.exe",
         size: 14321664,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/rustlink.exe`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
-        sha256: "66974c9d7043fb602badd2e688b83124b3bb24c3a79f9bab70891c1857e555e6"
+        sha256: ""
       },
       {
-        name: "RustLink-v0.4.4-android-universal.apk",
-        size: 24093698,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-android-universal.apk`,
+        name: "RustLink-v0.4.5-android-universal.apk",
+        size: 24110110,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/RustLink-v0.4.5-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
-        sha256: "b32ff5c6cf9f881958bb1d28c8c035cca8a1c5af504173bb667da2d5874b1f0e"
+        sha256: ""
       },
       {
         name: "SHA256SUMS.txt",
         size: 360,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/SHA256SUMS.txt`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.5/SHA256SUMS.txt`,
         label: "Checksums",
         desc: "SHA-256 verification digests for every asset published in this release.",
         sha256: ""
@@ -352,7 +352,7 @@
     });
   }
 
-  // Render immediately with verified v0.4.4 fallback, then hydrate live from GitHub Releases API
+  // Render immediately with verified v0.4.5 fallback, then hydrate live from GitHub Releases API
   renderRelease(FALLBACK_RELEASE, {}, false);
 
   (async () => {

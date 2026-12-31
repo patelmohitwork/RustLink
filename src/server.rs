@@ -203,6 +203,9 @@ pub enum ServerEvent {
         state: String,
         number: String,
         reason: String,
+        muted: Option<bool>,
+        on_pc: Option<bool>,
+        ringing: Option<bool>,
     },
     IncomingBrowserUrl {
         title: String,
@@ -636,6 +639,9 @@ pub enum DesktopCommand {
         sha256: String,
     },
     Dial { number: String },
+    AnswerCall,
+    SetCallMute { muted: bool },
+    SetCallAudioRoute { to_pc: bool },
     EndCall,
     LaunchApp { package_name: String },
     MarkRead {
@@ -1197,6 +1203,8 @@ pub fn spawn_companion_server(
             let Ok((tcp, peer_addr)) = listener.accept().await else {
                 continue;
             };
+            // Disable Nagle so TLS chunk ACKs return immediately without 40-200ms stalls.
+            let _ = tcp.set_nodelay(true);
             let tls_cfg_now = tls_for_loop.lock().map(|g| g.clone());
             let Ok(cfg) = tls_cfg_now else {
                 continue;
@@ -1875,23 +1883,17 @@ async fn api_resumable_chunk(
         );
     }
 
-    let computed_sha = sha256_hex(&body);
-    if let Some(ref want) = chunk_sha_hdr
-        && !constant_time_eq_str(&computed_sha, want)
-    {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "error": "Chunk SHA-256 mismatch — retry chunk",
-                "index": chunk_index,
-            })),
-        );
-    }
-
     let cdir_w = cdir.clone();
-    let sha_w = computed_sha.clone();
-    let write_res = tokio::task::spawn_blocking(move || -> Result<ResumableUploadMeta, (StatusCode, String)> {
+    let want_sha = chunk_sha_hdr.clone();
+    let write_res = tokio::task::spawn_blocking(move || -> Result<(ResumableUploadMeta, String), (StatusCode, String)> {
         use std::io::Write;
+        // Hash off the async Tokio worker threads so heartbeats, WS, and parallel chunks stay fast.
+        let computed_sha = sha256_hex(&body);
+        if let Some(ref want) = want_sha
+            && !constant_time_eq_str(&computed_sha, want)
+        {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "Chunk SHA-256 mismatch — retry chunk".into()));
+        }
         let cp = chunk_file_path(&cdir_w, chunk_index);
         let tmp = cdir_w.join(format!("chunk_{chunk_index:06}.bin.tmp"));
 
@@ -1915,17 +1917,17 @@ async fn api_resumable_chunk(
             chunk_index,
             ChunkEntry {
                 size: exp_len,
-                sha256: sha_w,
+                sha256: computed_sha.clone(),
             },
         );
         save_manifest_atomic(&cdir_w, &meta)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        Ok(meta)
+        Ok((meta, computed_sha))
     })
     .await;
 
     match write_res {
-        Ok(Ok(meta)) => {
+        Ok(Ok((meta, computed_sha))) => {
             let (received_chunks, missing_chunks, bytes_received, offset) = summarize_manifest(&meta);
             let complete = missing_chunks.is_empty() && bytes_received == meta.total_bytes;
             let _ = state.tx_to_ui.send(ServerEvent::TransferProgress {
@@ -2908,10 +2910,16 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                         let call_state = v.get("state").and_then(|x| x.as_str()).unwrap_or("idle").to_string();
                         let number = v.get("number").and_then(|x| x.as_str()).unwrap_or("").to_string();
                         let reason = v.get("reason").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let muted = v.get("muted").and_then(|x| x.as_bool());
+                        let on_pc = v.get("on_pc").and_then(|x| x.as_bool());
+                        let ringing = v.get("ringing").and_then(|x| x.as_bool());
                         let _ = state.tx_to_ui.send(ServerEvent::CallStateUpdate {
                             state: call_state,
                             number,
                             reason,
+                            muted,
+                            on_pc,
+                            ringing,
                         });
                     }
                     "cast_status" => {
@@ -3659,10 +3667,38 @@ mod tests {
         }
         assert!(matches!(coord.lock().unwrap().state, CastState::Error { .. }));
 
-        // Verify Dial / StartScreenCast / StopScreenCast serialize exact expected JSON schema
+        // Verify Dial / AnswerCall / SetCallMute / SetCallAudioRoute / StartScreenCast / StopScreenCast serialize exact expected JSON schema
         let j_dial = serde_json::to_value(DesktopCommand::Dial { number: "555-0199".into() }).unwrap();
         assert_eq!(j_dial["type"], "dial");
         assert_eq!(j_dial["number"], "555-0199");
+        let j_ans = serde_json::to_value(DesktopCommand::AnswerCall).unwrap();
+        assert_eq!(j_ans["type"], "answer_call");
+        let j_mute = serde_json::to_value(DesktopCommand::SetCallMute { muted: true }).unwrap();
+        assert_eq!(j_mute["type"], "set_call_mute");
+        assert_eq!(j_mute["muted"], true);
+        let j_route = serde_json::to_value(DesktopCommand::SetCallAudioRoute { to_pc: true }).unwrap();
+        assert_eq!(j_route["type"], "set_call_audio_route");
+        assert_eq!(j_route["to_pc"], true);
+        handle_ws_text_message(
+            r#"{"type":"call_state","state":"offhook","number":"555-0199","muted":true,"on_pc":true,"ringing":false,"reason":""}"#,
+            &shared,
+            "test-dev",
+        );
+        match rx.try_recv().unwrap() {
+            ServerEvent::CallStateUpdate {
+                state,
+                muted,
+                on_pc,
+                ringing,
+                ..
+            } => {
+                assert_eq!(state, "offhook");
+                assert_eq!(muted, Some(true));
+                assert_eq!(on_pc, Some(true));
+                assert_eq!(ringing, Some(false));
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
         let j_start = serde_json::to_value(DesktopCommand::StartScreenCast { request_id: "abc".into() }).unwrap();
         assert_eq!(j_start["type"], "start_screen_cast");
         assert_eq!(j_start["request_id"], "abc");

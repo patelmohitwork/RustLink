@@ -461,24 +461,41 @@ pub fn render_browser_history_window(ctx: &egui::Context, open: &mut bool, data:
     *open = is_open;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallOverlayAction {
+    Answer,
+    SetMute(bool),
+    SetAudioToPc(bool),
+    End,
+}
+
 pub fn render_active_call_overlay(
     ctx: &egui::Context,
     active_call: &mut Option<ActiveCall>,
     has_icons: bool,
     p: Palette,
-) -> bool {
+) -> Option<CallOverlayAction> {
     let Some(call) = active_call.as_mut() else {
-        return false;
+        return None;
     };
-    let mut hangup = false;
+    let mut action: Option<CallOverlayAction> = None;
     let elapsed = Local::now().signed_duration_since(call.started_at).num_seconds().max(0);
     let timer = format!("{:02}:{:02}", elapsed / 60, elapsed % 60);
     let accent = if call.is_live { p.success } else { p.warning };
-    let status_line = if call.is_live {
-        format!("{} • {timer}", call.status)
+    let mut status_parts = Vec::new();
+    if call.is_live {
+        status_parts.push(format!("{} • {timer}", call.status));
     } else {
-        call.status.clone()
-    };
+        status_parts.push(call.status.clone());
+    }
+    if call.muted {
+        status_parts.push(if call.ringing && !call.is_live { "Ringer muted".into() } else { "Muted".into() });
+    }
+    if call.on_pc {
+        status_parts.push("Audio on PC".into());
+    }
+    let status_line = status_parts.join(" • ");
+    let is_ringing = call.ringing && !call.is_live;
 
     egui::Area::new(egui::Id::unique("active_call_area"))
         .fade_in(false)
@@ -490,7 +507,7 @@ pub fn render_active_call_overlay(
                 .corner_radius(CornerRadius::same(14))
                 .inner_margin(egui::Margin::same(14))
                 .show(ui, |ui| {
-                    ui.set_width(280.0);
+                    ui.set_width(320.0);
                     ui.horizontal(|ui| {
                         ui.label(icon_text(icons::PHONE, 18.0, accent, has_icons));
                         ui.vertical(|ui| {
@@ -499,40 +516,95 @@ pub fn render_active_call_overlay(
                         });
                     });
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let mute_lbl = if call.muted { "Unmute" } else { "Mute" };
-                        if secondary_button(ui, mute_lbl, p).clicked() {
-                            call.muted = !call.muted;
-                        }
-                        let audio_lbl = if call.on_pc { "To phone" } else { "To PC" };
-                        if secondary_button(ui, audio_lbl, p).clicked() {
-                            call.on_pc = !call.on_pc;
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if is_ringing {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             if ui
                                 .add(
-                                    egui::Button::new(semibold("End", 12.5, Color32::WHITE))
-                                        .fill(p.danger)
+                                    egui::Button::new(semibold("Answer", 12.5, Color32::WHITE))
+                                        .fill(p.success)
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(8))
-                                        .min_size(egui::vec2(64.0, 32.0)),
+                                        .min_size(egui::vec2(84.0, 32.0)),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .clicked()
                             {
-                                hangup = true;
+                                action = Some(CallOverlayAction::Answer);
                             }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(semibold("Decline", 12.5, Color32::WHITE))
+                                            .fill(p.danger)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(egui::vec2(78.0, 32.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    action = Some(CallOverlayAction::End);
+                                }
+                            });
                         });
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let mute_lbl = if is_ringing {
+                            if call.muted { "Unmute ringer" } else { "Mute ringer" }
+                        } else if call.muted {
+                            "Unmute"
+                        } else {
+                            "Mute"
+                        };
+                        let mute_clicked = if call.muted {
+                            primary_button(ui, mute_lbl, p).clicked()
+                        } else {
+                            secondary_button(ui, mute_lbl, p).clicked()
+                        };
+                        if mute_clicked {
+                            let next = !call.muted;
+                            call.muted = next;
+                            action = Some(CallOverlayAction::SetMute(next));
+                        }
+                        let audio_lbl = if call.on_pc { "To phone" } else { "To PC" };
+                        let audio_clicked = if call.on_pc {
+                            primary_button(ui, audio_lbl, p).clicked()
+                        } else {
+                            secondary_button(ui, audio_lbl, p).clicked()
+                        };
+                        if audio_clicked {
+                            let next = !call.on_pc;
+                            action = Some(CallOverlayAction::SetAudioToPc(next));
+                        }
+                        if !is_ringing {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(semibold("End", 12.5, Color32::WHITE))
+                                            .fill(p.danger)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(egui::vec2(64.0, 32.0)),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    action = Some(CallOverlayAction::End);
+                                }
+                            });
+                        }
                     });
                 });
         });
 
-    if hangup {
+    if action == Some(CallOverlayAction::End) {
         *active_call = None;
     }
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
-    hangup
+    action
 }
 
 #[cfg(test)]

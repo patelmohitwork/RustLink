@@ -571,6 +571,7 @@ impl RustLinkApp {
                     number: "+1 (555) 234-8910".into(),
                     status: "Active call".into(),
                     is_live: true,
+                    ringing: false,
                     started_at: Local::now() - chrono::Duration::seconds(83),
                     muted: false,
                     speaker: false,
@@ -2005,40 +2006,60 @@ impl RustLinkApp {
                     state,
                     number,
                     reason,
+                    muted,
+                    on_pc,
+                    ringing,
                 } => {
                     match state.as_str() {
                         "dialing" => {
                             if let Some(ref mut c) = self.active_call {
                                 c.status = "Dialing on phone…".into();
                                 c.is_live = false;
+                                c.ringing = ringing.unwrap_or(false);
+                                if let Some(m) = muted { c.muted = m; }
+                                if let Some(pc) = on_pc { c.on_pc = pc; }
                             } else {
                                 self.active_call = Some(ActiveCall {
                                     name: if number.is_empty() { "Phone call".into() } else { number.clone() },
                                     number,
                                     status: "Dialing on phone…".into(),
                                     is_live: false,
+                                    ringing: ringing.unwrap_or(false),
                                     started_at: Local::now(),
-                                    muted: false,
+                                    muted: muted.unwrap_or(false),
                                     speaker: false,
-                                    on_pc: false,
+                                    on_pc: on_pc.unwrap_or(false),
                                     minimized: false,
                                 });
                             }
                         }
                         "ringing" => {
-                            self.active_call = Some(ActiveCall {
-                                name: if number.is_empty() { "Incoming call".into() } else { number.clone() },
-                                number: number.clone(),
-                                status: "Incoming call…".into(),
-                                is_live: false,
-                                started_at: Local::now(),
-                                muted: false,
-                                speaker: false,
-                                on_pc: false,
-                                minimized: false,
-                            });
-                            if self.settings.calls_active_call_toast {
-                                self.notify_desktop("Incoming call", &number, "Calls", None);
+                            if let Some(ref mut c) = self.active_call {
+                                if !number.is_empty() {
+                                    c.name = number.clone();
+                                    c.number = number.clone();
+                                }
+                                c.status = "Incoming call…".into();
+                                c.is_live = false;
+                                c.ringing = ringing.unwrap_or(true);
+                                if let Some(m) = muted { c.muted = m; }
+                                if let Some(pc) = on_pc { c.on_pc = pc; }
+                            } else {
+                                self.active_call = Some(ActiveCall {
+                                    name: if number.is_empty() { "Incoming call".into() } else { number.clone() },
+                                    number: number.clone(),
+                                    status: "Incoming call…".into(),
+                                    is_live: false,
+                                    ringing: ringing.unwrap_or(true),
+                                    started_at: Local::now(),
+                                    muted: muted.unwrap_or(false),
+                                    speaker: false,
+                                    on_pc: on_pc.unwrap_or(false),
+                                    minimized: false,
+                                });
+                                if self.settings.calls_active_call_toast {
+                                    self.notify_desktop("Incoming call", &number, "Calls", None);
+                                }
                             }
                         }
                         "offhook" => {
@@ -2048,19 +2069,52 @@ impl RustLinkApp {
                                 }
                                 c.status = "Active call".into();
                                 c.is_live = true;
+                                c.ringing = ringing.unwrap_or(false);
+                                if let Some(m) = muted { c.muted = m; }
+                                if let Some(pc) = on_pc { c.on_pc = pc; }
                             } else {
                                 self.active_call = Some(ActiveCall {
                                     name: if number.is_empty() { "Phone call".into() } else { number.clone() },
                                     number,
                                     status: "Active call".into(),
                                     is_live: true,
+                                    ringing: ringing.unwrap_or(false),
                                     started_at: Local::now(),
-                                    muted: false,
+                                    muted: muted.unwrap_or(false),
                                     speaker: false,
-                                    on_pc: false,
+                                    on_pc: on_pc.unwrap_or(false),
                                     minimized: false,
                                 });
                             }
+                        }
+                        "audio_route_failed" | "mute_failed" | "answer_failed" => {
+                            if let Some(ref mut c) = self.active_call {
+                                if let Some(m) = muted { c.muted = m; }
+                                if let Some(pc) = on_pc { c.on_pc = pc; }
+                                if let Some(r) = ringing { c.ringing = r; }
+                            }
+                            let title = match state.as_str() {
+                                "audio_route_failed" => "Call audio route unavailable",
+                                "mute_failed" => "Call mute failed",
+                                _ => "Could not answer call",
+                            };
+                            let detail = if reason.is_empty() {
+                                "Check phone Bluetooth Hands-Free & permissions.".into()
+                            } else {
+                                reason
+                            };
+                            self.notify_desktop(title, &detail, "Calls", None);
+                        }
+                        "audio_route_pending" => {
+                            if let Some(ref mut c) = self.active_call {
+                                if let Some(pc) = on_pc { c.on_pc = pc; }
+                            }
+                            let detail = if reason.is_empty() {
+                                "Will transfer call audio to PC when answered.".into()
+                            } else {
+                                reason
+                            };
+                            self.push_toast("Call audio queued", detail, "Calls");
                         }
                         "failed" => {
                             self.active_call = None;
@@ -3685,8 +3739,23 @@ impl eframe::App for RustLinkApp {
                 self.notify_desktop("Phone offline", "Reconnect your phone to send this item.", "Clipboard", None);
             }
         }
-        if dialogs::render_active_call_overlay(ui.ctx(), &mut self.active_call, self.has_fluent_icons, p) {
-            self.server_handle.send_command(DesktopCommand::EndCall);
+        if let Some(call_action) =
+            dialogs::render_active_call_overlay(ui.ctx(), &mut self.active_call, self.has_fluent_icons, p)
+        {
+            match call_action {
+                dialogs::CallOverlayAction::Answer => {
+                    self.server_handle.send_command(DesktopCommand::AnswerCall);
+                }
+                dialogs::CallOverlayAction::SetMute(muted) => {
+                    self.server_handle.send_command(DesktopCommand::SetCallMute { muted });
+                }
+                dialogs::CallOverlayAction::SetAudioToPc(to_pc) => {
+                    self.server_handle.send_command(DesktopCommand::SetCallAudioRoute { to_pc });
+                }
+                dialogs::CallOverlayAction::End => {
+                    self.server_handle.send_command(DesktopCommand::EndCall);
+                }
+            }
         }
         if dialogs::render_ring_pc_overlay(ui.ctx(), &mut self.ring_pc_alert, self.has_fluent_icons, p) {
             platform::stop_ring_alert_sound();

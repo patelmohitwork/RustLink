@@ -17,6 +17,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -92,10 +93,47 @@ class RustLinkSyncService : Service() {
     private var lastSentHelloJson = ""
     private var observersRegistered = false
     private var callListenerRegistered = false
+    private var phoneStateReceiverRegistered = false
     private var telephonyCallback: Any? = null
     @Suppress("DEPRECATION")
     private var legacyPhoneListener: PhoneStateListener? = null
+    @Volatile
     private var lastDialedNumber = ""
+    private val phoneStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+            @Suppress("DEPRECATION")
+            val incoming = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+            if (!incoming.isNullOrBlank()) {
+                lastDialedNumber = incoming
+            }
+            val stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
+            if (stateStr == TelephonyManager.EXTRA_STATE_RINGING && !incoming.isNullOrBlank()) {
+                // Re-send ringing with caller number if TelephonyCallback fired before the broadcast extra arrived.
+                if (lastTelephonyState == TelephonyManager.CALL_STATE_RINGING) {
+                    sendJson(
+                        JSONObject()
+                            .put("type", "call_state")
+                            .put("state", "ringing")
+                            .put("number", lastDialedNumber)
+                            .put("muted", callMuted)
+                            .put("on_pc", callOnPc)
+                            .put("ringing", true)
+                    )
+                }
+            }
+        }
+    }
+    @Volatile
+    private var lastTelephonyState: Int = TelephonyManager.CALL_STATE_IDLE
+    @Volatile
+    private var callMuted: Boolean = false
+    @Volatile
+    private var ringerMutedByCall: Boolean = false
+    @Volatile
+    private var callOnPc: Boolean = false
+    @Volatile
+    private var pendingAudioToPc: Boolean = false
     private var syncJob: Job? = null
     @Volatile
     private var lastRemoteClipboard = ""
@@ -375,6 +413,17 @@ class RustLinkSyncService : Service() {
             return
         }
         if (callListenerRegistered) return
+        if (!phoneStateReceiverRegistered) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    phoneStateReceiver,
+                    IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                phoneStateReceiverRegistered = true
+            }
+        }
         val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -403,6 +452,10 @@ class RustLinkSyncService : Service() {
     }
 
     private fun unregisterCallStateListener() {
+        if (phoneStateReceiverRegistered) {
+            runCatching { unregisterReceiver(phoneStateReceiver) }
+            phoneStateReceiverRegistered = false
+        }
         if (!callListenerRegistered) return
         val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         runCatching {
@@ -417,17 +470,273 @@ class RustLinkSyncService : Service() {
     }
 
     private fun reportCallState(state: Int) {
+        lastTelephonyState = state
         val stateName = when (state) {
             TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"
             TelephonyManager.CALL_STATE_RINGING -> "ringing"
             else -> "idle"
+        }
+        var pendingRouteErr: String? = null
+        if (state == TelephonyManager.CALL_STATE_OFFHOOK && pendingAudioToPc) {
+            pendingAudioToPc = false
+            // Route to PC Bluetooth HFP as soon as the call goes live.
+            val err = setCallAudioRoute(toPc = true, emitState = false)
+            if (err.isNotEmpty()) pendingRouteErr = err
+        }
+        if (state == TelephonyManager.CALL_STATE_IDLE) {
+            resetCallAudioState()
         }
         sendJson(
             JSONObject()
                 .put("type", "call_state")
                 .put("state", stateName)
                 .put("number", lastDialedNumber)
+                .put("muted", callMuted)
+                .put("on_pc", callOnPc)
+                .put("ringing", state == TelephonyManager.CALL_STATE_RINGING)
         )
+        if (pendingRouteErr != null) {
+            sendJson(
+                JSONObject()
+                    .put("type", "call_state")
+                    .put("state", "audio_route_failed")
+                    .put("number", lastDialedNumber)
+                    .put("muted", callMuted)
+                    .put("on_pc", false)
+                    .put("ringing", false)
+                    .put("reason", pendingRouteErr)
+            )
+        }
+    }
+
+    private fun currentCallStateName(): String = when (lastTelephonyState) {
+        TelephonyManager.CALL_STATE_OFFHOOK -> "offhook"
+        TelephonyManager.CALL_STATE_RINGING -> "ringing"
+        else -> "idle"
+    }
+
+    private fun resetCallAudioState() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (ringerMutedByCall) {
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
+            ringerMutedByCall = false
+        }
+        if (callMuted) {
+            runCatching { am.isMicrophoneMute = false }
+            callMuted = false
+        }
+        if (callOnPc) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.stopBluetoothSco()
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = false
+                }
+            }
+            callOnPc = false
+        }
+        pendingAudioToPc = false
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun answerRealCall() {
+        val hasAnswerPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasAnswerPerm) {
+            sendJson(
+                JSONObject()
+                    .put("type", "call_state")
+                    .put("state", "answer_failed")
+                    .put("number", lastDialedNumber)
+                    .put("muted", callMuted)
+                    .put("on_pc", callOnPc)
+                    .put("ringing", lastTelephonyState == TelephonyManager.CALL_STATE_RINGING)
+                    .put("reason", "Grant Answer phone calls permission in RustLink on your phone.")
+            )
+            return
+        }
+        val ok = runCatching {
+            val tm = getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+            @Suppress("DEPRECATION")
+            tm.acceptRingingCall()
+            true
+        }.getOrElse { err ->
+            sendJson(
+                JSONObject()
+                    .put("type", "call_state")
+                    .put("state", "answer_failed")
+                    .put("number", lastDialedNumber)
+                    .put("muted", callMuted)
+                    .put("on_pc", callOnPc)
+                    .put("ringing", lastTelephonyState == TelephonyManager.CALL_STATE_RINGING)
+                    .put("reason", err.message ?: "Android rejected acceptRingingCall()")
+            )
+            false
+        }
+        if (ok && ringerMutedByCall) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
+            ringerMutedByCall = false
+        }
+    }
+
+    private fun setCallMute(muted: Boolean) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val isRinging = lastTelephonyState == TelephonyManager.CALL_STATE_RINGING
+        var errMsg = ""
+        if (isRinging) {
+            runCatching {
+                am.adjustStreamVolume(
+                    AudioManager.STREAM_RING,
+                    if (muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                    0
+                )
+                ringerMutedByCall = muted
+            }.onFailure { err ->
+                errMsg = err.message ?: "Could not mute ringer (check Do Not Disturb access)."
+            }
+        } else {
+            runCatching {
+                am.isMicrophoneMute = muted
+            }.onFailure { err ->
+                errMsg = err.message ?: "Could not toggle microphone mute."
+            }
+        }
+        val actualMuted = if (isRinging) {
+            ringerMutedByCall
+        } else {
+            runCatching { am.isMicrophoneMute }.getOrDefault(muted)
+        }
+        callMuted = actualMuted
+        sendJson(
+            JSONObject()
+                .put("type", "call_state")
+                .put("state", if (errMsg.isEmpty()) currentCallStateName() else "mute_failed")
+                .put("number", lastDialedNumber)
+                .put("muted", callMuted)
+                .put("on_pc", callOnPc)
+                .put("ringing", isRinging)
+                .put("reason", errMsg)
+        )
+    }
+
+    private fun findPcBluetoothCommDevice(am: AudioManager): AudioDeviceInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        val candidates = am.availableCommunicationDevices.filter { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_HEARING_AID
+        }
+        val targetMac = activePc?.btMac?.trim().orEmpty()
+        if (targetMac.isNotEmpty()) {
+            candidates.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }?.let { return it }
+            // Do not silently claim audio is on the PC when only earbuds/another headset is connected.
+            val pcName = activePc?.name?.ifBlank { "PC" } ?: "PC"
+            val matchedByName = candidates.firstOrNull {
+                it.productName?.toString()?.contains(pcName, ignoreCase = true) == true
+            }
+            if (matchedByName != null) return matchedByName
+            return null
+        }
+        return candidates.firstOrNull()
+    }
+
+    private fun setCallAudioRoute(toPc: Boolean, emitState: Boolean = true): String {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val isRinging = lastTelephonyState == TelephonyManager.CALL_STATE_RINGING
+        if (!toPc) {
+            pendingAudioToPc = false
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.stopBluetoothSco()
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = false
+                }
+            }
+            callOnPc = false
+            if (emitState) {
+                sendJson(
+                    JSONObject()
+                        .put("type", "call_state")
+                        .put("state", currentCallStateName())
+                        .put("number", lastDialedNumber)
+                        .put("muted", callMuted)
+                        .put("on_pc", false)
+                        .put("ringing", isRinging)
+                        .put("reason", "")
+                )
+            }
+            return ""
+        }
+
+        if (isRinging) {
+            pendingAudioToPc = true
+            if (emitState) {
+                sendJson(
+                    JSONObject()
+                        .put("type", "call_state")
+                        .put("state", "audio_route_pending")
+                        .put("number", lastDialedNumber)
+                        .put("muted", callMuted)
+                        .put("on_pc", false)
+                        .put("ringing", true)
+                        .put("reason", "Audio will transfer to PC Bluetooth Hands-Free as soon as the call is answered.")
+                )
+            }
+            return ""
+        }
+
+        val pcName = activePc?.name?.ifBlank { "your PC" } ?: "your PC"
+        val errMsg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val btDev = findPcBluetoothCommDevice(am)
+            if (btDev == null) {
+                "Bluetooth Hands-Free audio to $pcName is not connected. Connect $pcName in phone Bluetooth settings (Calls audio enabled)."
+            } else {
+                val ok = runCatching { am.setCommunicationDevice(btDev) }.getOrDefault(false)
+                if (ok) {
+                    callOnPc = true
+                    ""
+                } else {
+                    "Android could not switch call audio to ${btDev.productName}. Check Bluetooth Calls toggle on phone."
+                }
+            }
+        } else {
+            val started = runCatching {
+                @Suppress("DEPRECATION")
+                am.startBluetoothSco()
+                @Suppress("DEPRECATION")
+                am.isBluetoothScoOn = true
+                true
+            }.getOrDefault(false)
+            if (started) {
+                callOnPc = true
+                ""
+            } else {
+                "Could not start Bluetooth SCO audio to $pcName."
+            }
+        }
+        if (errMsg.isNotEmpty()) {
+            callOnPc = false
+        }
+        if (emitState) {
+            sendJson(
+                JSONObject()
+                    .put("type", "call_state")
+                    .put("state", if (errMsg.isEmpty()) currentCallStateName() else "audio_route_failed")
+                    .put("number", lastDialedNumber)
+                    .put("muted", callMuted)
+                    .put("on_pc", callOnPc)
+                    .put("ringing", isRinging)
+                    .put("reason", errMsg)
+            )
+        }
+        return errMsg
     }
 
     @SuppressLint("MissingPermission")
@@ -498,11 +807,16 @@ class RustLinkSyncService : Service() {
                 tm.endCall()
             }
         }
+        resetCallAudioState()
+        lastTelephonyState = TelephonyManager.CALL_STATE_IDLE
         sendJson(
             JSONObject()
                 .put("type", "call_state")
                 .put("state", "ended")
                 .put("number", lastDialedNumber)
+                .put("muted", false)
+                .put("on_pc", false)
+                .put("ringing", false)
         )
     }
 
@@ -1166,6 +1480,16 @@ class RustLinkSyncService : Service() {
                             .put("reason", "Calls toggle is disabled on Android")
                     )
                 }
+            }
+            "answer_call" -> {
+                registerCallStateListener()
+                answerRealCall()
+            }
+            "set_call_mute" -> {
+                setCallMute(obj.optBoolean("muted", false))
+            }
+            "set_call_audio_route" -> {
+                setCallAudioRoute(obj.optBoolean("to_pc", false))
             }
             "end_call" -> {
                 endRealCall()

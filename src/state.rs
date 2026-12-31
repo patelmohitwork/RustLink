@@ -344,6 +344,7 @@ pub struct ActiveCall {
     pub number: String,
     pub status: String,
     pub is_live: bool,
+    pub ringing: bool,
     pub started_at: DateTime<Local>,
     pub muted: bool,
     pub speaker: bool,
