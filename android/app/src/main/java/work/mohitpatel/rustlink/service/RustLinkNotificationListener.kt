@@ -19,6 +19,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
 import work.mohitpatel.rustlink.RustLinkApp
+import work.mohitpatel.rustlink.sync.NotificationDedupeDb
 import work.mohitpatel.rustlink.sync.PhoneDataSync
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -31,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class RustLinkNotificationListener : NotificationListenerService() {
     private val lastPostedByKey = ConcurrentHashMap<String, Long>()
+    private val dedupeDb by lazy { NotificationDedupeDb(applicationContext) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val trackedControllers = HashMap<String, Pair<MediaController, MediaController.Callback>>()
     private var mediaSessionMgr: MediaSessionManager? = null
@@ -59,6 +61,7 @@ class RustLinkNotificationListener : NotificationListenerService() {
 
     override fun onDestroy() {
         stopMediaSessionWatcher()
+        runCatching { dedupeDb.close() }
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -299,6 +302,9 @@ class RustLinkNotificationListener : NotificationListenerService() {
 
         if (title.isEmpty() && body.isEmpty()) return
 
+        val finalTitle = title.ifEmpty { appLabel }
+        if (!dedupeDb.shouldForward(sbn.key, appLabel, finalTitle, body)) return
+
         val now = System.currentTimeMillis()
         val prev = lastPostedByKey[dedupeKey] ?: 0L
         if (now - prev < 1500L) return
@@ -309,7 +315,7 @@ class RustLinkNotificationListener : NotificationListenerService() {
                 .put("type", "notification")
                 .put("key", sbn.key)
                 .put("app_name", appLabel)
-                .put("title", title.ifEmpty { appLabel })
+                .put("title", finalTitle)
                 .put("body", body)
                 .put("can_reply", replyAction != null)
         )
@@ -391,14 +397,17 @@ class RustLinkNotificationListener : NotificationListenerService() {
                 val ai = packageManager.getApplicationInfo(sbn.packageName, 0)
                 packageManager.getApplicationLabel(ai).toString()
             }.getOrDefault(sbn.packageName)
+            val finalTitle = title.ifEmpty { appLabel }
+            val finalBody = body.ifEmpty { "New message" }
+            if (!dedupeDb.shouldForward(sbn.key, appLabel, finalTitle, finalBody)) continue
 
             RustLinkSyncService.sendEvent(
                 JSONObject()
                     .put("type", "notification")
                     .put("key", sbn.key)
                     .put("app_name", appLabel)
-                    .put("title", title.ifEmpty { appLabel })
-                    .put("body", body.ifEmpty { "New message" })
+                    .put("title", finalTitle)
+                    .put("body", finalBody)
                     .put("can_reply", true)
             )
         }

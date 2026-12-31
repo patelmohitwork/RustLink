@@ -2,6 +2,7 @@ package work.mohitpatel.rustlink.ui
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -21,7 +22,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -166,6 +166,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        work.mohitpatel.rustlink.service.UpdateInstallReceiver.hostActivityVisible = true
         refreshPermissionBadges()
         val st = RustLinkSyncService.state.value
         if (store.getActivePc() != null && !st.connected && !st.connecting) {
@@ -188,6 +189,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        work.mohitpatel.rustlink.service.UpdateInstallReceiver.hostActivityVisible = false
         super.onPause()
         stopCameraScanner()
     }
@@ -1116,15 +1118,62 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchApkInstaller(apkFile: java.io.File) {
-        runCatching {
-            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val totalLen = apkFile.length()
+        if (totalLen <= 0L) {
+            b.txtUpdateStatus.text = "Update failed: downloaded APK is empty"
+            toast("Downloaded APK is empty")
+            return
+        }
+        b.btnCheckUpdate.isEnabled = false
+        b.btnDownloadUpdate.isEnabled = false
+        b.btnDownloadUpdate.text = "Staging…"
+        b.txtUpdateStatus.text = "Staging update with Android PackageInstaller…"
+        work.mohitpatel.rustlink.service.UpdateInstallReceiver.setStaging()
+
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val installer = packageManager.packageInstaller
+            var session: PackageInstaller.Session? = null
+            var sessionId = -1
+            runCatching {
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setAppPackageName(packageName)
+                    setSize(totalLen)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                    }
+                }
+                sessionId = installer.createSession(params)
+                session = installer.openSession(sessionId)
+                java.io.FileInputStream(apkFile).use { input ->
+                    session!!.openWrite("rustlink_update.apk", 0L, totalLen).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                        }
+                        session!!.fsync(out)
+                    }
+                }
+                val sender = work.mohitpatel.rustlink.service.UpdateInstallReceiver
+                    .createStatusPendingIntent(this@MainActivity, sessionId)
+                    .intentSender
+                session!!.commit(sender)
+                session!!.close()
+                session = null
+            }.onFailure { err ->
+                runCatching { session?.close() }
+                if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+                runOnUiThread {
+                    work.mohitpatel.rustlink.service.UpdateInstallReceiver.reset()
+                    b.btnCheckUpdate.isEnabled = true
+                    b.btnDownloadUpdate.isEnabled = true
+                    b.btnDownloadUpdate.text = "Install update"
+                    val msg = err.message ?: "could not start PackageInstaller session"
+                    b.txtUpdateStatus.text = "Install failed: $msg"
+                    toast("Install failed: $msg")
+                }
             }
-            startActivity(intent)
-        }.onFailure { err ->
-            toast("Could not launch installer: ${err.message}")
         }
     }
 
@@ -1158,6 +1207,48 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             RustLinkSyncService.activeTransfers.collectLatest { refreshTransfersList() }
+        }
+        lifecycleScope.launch {
+            work.mohitpatel.rustlink.service.UpdateInstallReceiver.state.collectLatest { st ->
+                when (st) {
+                    work.mohitpatel.rustlink.service.UpdateInstallState.Idle -> Unit
+                    work.mohitpatel.rustlink.service.UpdateInstallState.Staging -> {
+                        b.txtUpdateStatus.text = "Staging update with Android PackageInstaller…"
+                    }
+                    is work.mohitpatel.rustlink.service.UpdateInstallState.WaitingForUser -> {
+                        b.btnCheckUpdate.isEnabled = true
+                        b.btnDownloadUpdate.isEnabled = true
+                        b.btnDownloadUpdate.text = "Install update"
+                        b.txtUpdateStatus.text = "Confirm update in Android prompt"
+                        work.mohitpatel.rustlink.service.UpdateInstallReceiver.reset()
+                        runCatching {
+                            // Launch directly on MainActivity's task (avoid NEW_TASK spinner on ColorOS 16).
+                            val clean = Intent(st.confirmIntent).apply {
+                                flags = flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+                            }
+                            startActivity(clean)
+                        }.onFailure { err ->
+                            b.txtUpdateStatus.text = "Install prompt failed: ${err.message}"
+                            toast("Could not open install prompt: ${err.message}")
+                        }
+                    }
+                    work.mohitpatel.rustlink.service.UpdateInstallState.Success -> {
+                        b.btnCheckUpdate.isEnabled = true
+                        b.btnDownloadUpdate.isEnabled = true
+                        b.btnDownloadUpdate.text = "Install update"
+                        b.txtUpdateStatus.text = "Update installed!"
+                        work.mohitpatel.rustlink.service.UpdateInstallReceiver.reset()
+                    }
+                    is work.mohitpatel.rustlink.service.UpdateInstallState.Failed -> {
+                        b.btnCheckUpdate.isEnabled = true
+                        b.btnDownloadUpdate.isEnabled = true
+                        b.btnDownloadUpdate.text = "Install update"
+                        b.txtUpdateStatus.text = "Install failed: ${st.message}"
+                        toast(st.message)
+                        work.mohitpatel.rustlink.service.UpdateInstallReceiver.reset()
+                    }
+                }
+            }
         }
     }
 

@@ -141,6 +141,8 @@ flowchart LR
 - **Guest "Web Send" Link & Remote Phone File Browser (`v0.4.0`):** Ephemeral local HTTP upload/share server (`port+1`) with 24-hex CSPRNG token, QR code, expiry (`15/30/60 min`), and `250 MB` cap for guests without the app; remote `MediaStore` browser (`Downloads`, `DCIM`, `Pictures`, `Documents`, `Music`) with Download/Delete actions.
 - **One-Click Screenshot, Phone-as-Scanner & PC → Phone Text (`v0.4.0`):** Capture phone screenshots via Android 11+ `AccessibilityService.takeScreenshot()` (`Shot`, tray menu, or `Ctrl+Shift+S`); scan barcodes/QR directly to the PC clipboard or documents to crisp PDF/PNG via `ScannerActivity`; send text from **Control screen** as a heads-up Android notification (`rustlink_pc_text`, tap copies to clipboard).
 - **Encrypted Backup Wizard, Camera Roll Auto-Backup & USB Direct Mode (`v0.4.0`):** AES-256-GCM `.rlbak` backups (optional passphrase or DPAPI Vault key) with portable `contacts.vcf`/`messages.json`/`messages.csv`/`calls.csv`/`apps.csv` exports and preview-before-restore; automatic Wi-Fi Camera Roll backup; automatic `adb reverse` USB Direct probing (`127.0.0.1` first).
+- **Notification Deduplication DB & `PackageInstaller.Session` OTA (`v0.4.3`):** Privacy-safe SHA-256 deduplication tables on both PC (`notification_seen`) and Android (`rustlink_notif_dedupe.db`) suppress repeated alerts across reconnects/dismissals while allowing content updates; Android OTA updates now stream directly through `PackageInstaller.Session` with explicit failure feedback instead of stalling on ColorOS 16.
+- **Structured `hello` Permission & Bluetooth Reporting (`v0.4.2`):** Android reports exact `bluetooth_state` (`ready`/`no_permission`/`bt_off`/`not_paired`/`no_mac`) and 12 permission flags on connect, Bluetooth state changes, and resume so PC shows accurate diagnostics instead of generic warnings.
 - **Notification Replies, Windows Toast Health & UI Polish (`v0.4.0`):** Expanded Android quick-reply extraction (`WearableExtender`, `sbn.key`), automatic Windows `AppUserModelId\RustLink` registration with live toast-disabled warnings and test button, UTF-16LE `-EncodedCommand` toast delivery with tray balloon fallback, and consistent alignment across all 23 screens.
 - **Full-Color Emoji, Multilingual Text & Accessible UI (`v0.3.1`):** Native `epaint` `color_fonts` (`COLR`/`CPAL`) with Windows `seguiemj.ttf`, `seguisym.ttf`, and `Nirmala.ttc` (Devanagari/Hindi, Gujarati, Tamil, etc.) across all text families; larger WCAG AA-contrast typography, labeled primary actions, `accesskit` accessibility names, responsive `980px+` layouts, and actionable empty/offline states.
 - **PC Remote & Smart OTP (`v0.3.0`):** Local OTP / 2FA code detection inside incoming SMS/notifications with 1-click **Copy** toast and 45s clipboard auto-clear; **PC Remote** controls from Android (Play/Pause, Prev/Next, Vol −/Mute/+, Slide ←/→, Lock PC, and confirmed Sleep PC) gated by PC Settings toggles and audit logs.
@@ -171,7 +173,7 @@ Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk
 **Optional:** `adb` (USB/wireless phone control) and `ffmpeg` (H.264 screen streaming where supported).
 
 ```powershell
-# Run unit tests (35 tests)
+# Run unit tests (37 tests)
 cargo test
 
 # Build optimized low-memory release binary (~13.5 MB static CRT)

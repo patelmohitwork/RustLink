@@ -138,6 +138,13 @@ impl EncryptedDb {
                 supports_reply INTEGER NOT NULL,
                 accent TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS notification_seen (
+                fingerprint TEXT PRIMARY KEY,
+                notif_key TEXT NOT NULL,
+                seen_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_notification_seen_ts
+                ON notification_seen(seen_at_ms);
             CREATE TABLE IF NOT EXISTS photos (
                 id TEXT PRIMARY KEY,
                 filename TEXT NOT NULL,
@@ -895,6 +902,77 @@ impl EncryptedDb {
         Ok(())
     }
 
+    /// Computes a privacy-safe SHA-256 fingerprint for an incoming notification (no plaintext stored).
+    pub fn notification_fingerprint(app_name: &str, title: &str, body: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(app_name.trim().to_ascii_lowercase().as_bytes());
+        h.update(b"\0");
+        h.update(title.trim().as_bytes());
+        h.update(b"\0");
+        h.update(body.trim().as_bytes());
+        hex::encode(h.finalize())
+    }
+
+    /// Persistent deduplication check against `notification_seen`.
+    /// Returns `true` if this notification is new and should be shown; `false` if it is a repeat.
+    /// - Same Android `sbn.key` + same content fingerprint: suppressed for 7 days (even if dismissed).
+    /// - Different `sbn.key` + identical content fingerprint: suppressed for 60s (blocks OEM double-posts
+    ///   while still allowing genuinely new identical replies like "Ok" a minute later).
+    /// - Same `sbn.key` + changed title/body: produces a new fingerprint and passes through.
+    pub fn check_and_mark_notification_seen(
+        &self,
+        notif_key: &str,
+        app_name: &str,
+        title: &str,
+        body: &str,
+        now_ms: i64,
+    ) -> bool {
+        const SAME_KEY_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+        const EMPTY_KEY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+        const CONTENT_DUP_WINDOW_MS: i64 = 60 * 1000;
+        const MAX_SEEN_ROWS: i64 = 2000;
+
+        let fp = Self::notification_fingerprint(app_name, title, body);
+        let Ok(conn) = self.conn.lock() else {
+            return true;
+        };
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT notif_key, seen_at_ms FROM notification_seen WHERE fingerprint = ?1",
+                [fp.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        if let Some((prev_key, prev_ts)) = existing {
+            let same_key = !notif_key.is_empty() && prev_key == notif_key;
+            let window = if same_key {
+                SAME_KEY_TTL_MS
+            } else if notif_key.is_empty() {
+                EMPTY_KEY_TTL_MS
+            } else {
+                CONTENT_DUP_WINDOW_MS
+            };
+            let age = now_ms.saturating_sub(prev_ts);
+            if age >= 0 && age < window {
+                return false;
+            }
+        }
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO notification_seen (fingerprint, notif_key, seen_at_ms) VALUES (?1,?2,?3)",
+            params![fp, notif_key, now_ms],
+        );
+        let cutoff = now_ms.saturating_sub(SAME_KEY_TTL_MS);
+        let _ = conn.execute("DELETE FROM notification_seen WHERE seen_at_ms < ?1", [cutoff]);
+        let _ = conn.execute(
+            "DELETE FROM notification_seen WHERE fingerprint NOT IN (
+                SELECT fingerprint FROM notification_seen ORDER BY seen_at_ms DESC LIMIT ?1
+            )",
+            [MAX_SEEN_ROWS],
+        );
+        true
+    }
+
     pub fn save_photo(&self, ph: &PhotoItem) -> Result<(), String> {
         let pal_json = serde_json::to_string(&ph.palette).unwrap_or_else(|_| "[]".into());
         let conn = self.conn.lock().map_err(|_| "DB lock poisoned".to_string())?;
@@ -1136,6 +1214,7 @@ impl EncryptedDb {
              DELETE FROM calls;
              DELETE FROM contacts;
              DELETE FROM notifications;
+             DELETE FROM notification_seen;
              DELETE FROM apps;
              DELETE FROM photos;
              DELETE FROM clipboard_history;
@@ -1311,6 +1390,35 @@ mod tests {
         assert!(reloaded.apps.is_empty());
         assert!(!reloaded.devices.is_empty());
         assert_eq!(reloaded.transfers.len(), 1);
+
+        drop(db);
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp.with_extension("db-wal"));
+        let _ = std::fs::remove_file(tmp.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn notification_dedupe_blocks_repeats_and_allows_updates() {
+        let tmp = std::env::temp_dir().join(format!("rustlink_notif_dedupe_{}.db", uuid::Uuid::new_v4().simple()));
+        let vault = Arc::new(Vault::from_raw_key([9u8; 32]));
+        let db = EncryptedDb::open(&tmp, vault).unwrap();
+        let t0 = 1_798_700_000_000i64;
+
+        // First arrival allowed; exact repeat with same key suppressed even after deleting card
+        assert!(db.check_and_mark_notification_seen("0|wa|1", "WhatsApp", "Mom", "Hi", t0));
+        assert!(!db.check_and_mark_notification_seen("0|wa|1", "WhatsApp", "Mom", "Hi", t0 + 5_000));
+        assert!(!db.check_and_mark_notification_seen("0|wa|1", "WhatsApp", "Mom", "Hi", t0 + 3_600_000));
+
+        // Same key with updated content passes through
+        assert!(db.check_and_mark_notification_seen("0|wa|1", "WhatsApp", "Mom", "Hi, call me", t0 + 6_000));
+
+        // Different key with identical text suppressed within 60s, allowed after 61s
+        assert!(!db.check_and_mark_notification_seen("0|wa|2", "WhatsApp", "Mom", "Hi, call me", t0 + 20_000));
+        assert!(db.check_and_mark_notification_seen("0|wa|2", "WhatsApp", "Mom", "Hi, call me", t0 + 67_000));
+
+        // Switching phones resets notification_seen
+        db.clear_synced_device_data().unwrap();
+        assert!(db.check_and_mark_notification_seen("0|wa|1", "WhatsApp", "Mom", "Hi", t0 + 70_000));
 
         drop(db);
         let _ = std::fs::remove_file(&tmp);

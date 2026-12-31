@@ -1844,18 +1844,39 @@ impl RustLinkApp {
                         .notifications_per_app
                         .entry(app_name.clone())
                         .or_insert(AppNotificationMode::FeedsAndBanners);
+                    let now_ms = Local::now().timestamp_millis();
+                    let is_new = self
+                        .db
+                        .check_and_mark_notification_seen(&key, &app_name, &title, &body, now_ms);
+                    if !is_new {
+                        // Suppress repeat banner/card/OTP prompt; quietly refresh reply capability if changed.
+                        if !key.is_empty()
+                            && let Some(existing) = self.data.notifications.iter_mut().find(|n| n.id == key)
+                            && existing.supports_reply != can_reply
+                        {
+                            existing.supports_reply = can_reply;
+                            let _ = self.db.save_notification(existing);
+                        }
+                        continue;
+                    }
                     let notif_id = if key.is_empty() {
                         Uuid::new_v4().simple().to_string()
                     } else {
                         key.clone()
                     };
+                    let was_pinned = self
+                        .data
+                        .notifications
+                        .iter()
+                        .find(|n| n.id == notif_id)
+                        .is_some_and(|n| n.pinned);
                     let notif = NotificationItem {
                         id: notif_id.clone(),
                         app_name: app_name.clone(),
                         title: title.clone(),
                         body: body.clone(),
                         timestamp: Local::now(),
-                        pinned: false,
+                        pinned: was_pinned,
                         unread: true,
                         supports_reply: can_reply && !key.is_empty(),
                         accent: [0, 120, 212],
