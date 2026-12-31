@@ -119,6 +119,7 @@ pub struct RustLinkApp {
     prev_win_focused: bool,
     bt_rfcomm_active: bool,
     bt_status_detail: String,
+    phone_perms: Option<crate::state::PhonePermissionReport>,
     update_rx: mpsc::UnboundedReceiver<Result<platform::UpdateCheckResult, String>>,
     update_tx: mpsc::UnboundedSender<Result<platform::UpdateCheckResult, String>>,
     update_install_rx: mpsc::UnboundedReceiver<Result<PathBuf, String>>,
@@ -454,6 +455,7 @@ impl RustLinkApp {
             prev_win_focused: true,
             bt_rfcomm_active: false,
             bt_status_detail: String::new(),
+            phone_perms: None,
             update_rx,
             update_tx,
             update_install_rx,
@@ -1410,11 +1412,14 @@ impl RustLinkApp {
                             self.push_pc_clipboard_to_pool(is_first_connect, false);
                         }
                         if self.settings.primary_device_id.as_deref() != Some(device_id.as_str()) {
+                            self.phone_perms = None;
                             self.clear_synced_phone_data();
                             self.settings.primary_device_id = Some(device_id.clone());
                             let _ = self.settings.save();
                         }
                         self.server_handle.send_command(DesktopCommand::SyncNow);
+                    } else if self.settings.primary_device_id.as_deref() == Some(device_id.as_str()) {
+                        self.phone_perms = None;
                     }
                     if let Some(dname) = changed_name {
                         if connected {
@@ -1437,20 +1442,42 @@ impl RustLinkApp {
                         }
                     }
                 }
+                ServerEvent::Hello { device_id, report } => {
+                    let bt_ok = report.bluetooth_state == "ready";
+                    if let Some(d) = self.data.devices.iter_mut().find(|d| d.id == device_id) {
+                        d.bluetooth_connected = self.bt_rfcomm_active && bt_ok;
+                        d.last_updated = Local::now();
+                        let _ = self.db.save_device(d, None);
+                    }
+                    self.phone_perms = Some(report);
+                }
                 ServerEvent::StatusUpdate {
                     device_id,
                     battery_percent,
                     charging,
                     wifi_connected,
                     bluetooth_ready,
+                    bluetooth_state,
                 } => {
                     let mut low_bat_name: Option<String> = None;
                     let mut updated_dev: Option<DeviceInfo> = None;
+                    if let Some(ref bs) = bluetooth_state {
+                        if let Some(ref mut rep) = self.phone_perms {
+                            rep.bluetooth_state = bs.clone();
+                        } else {
+                            self.phone_perms = Some(crate::state::PhonePermissionReport {
+                                bluetooth_state: bs.clone(),
+                                ..Default::default()
+                            });
+                        }
+                    }
                     if let Some(d) = self.data.devices.iter_mut().find(|d| d.id == device_id) {
                         d.battery_percent = battery_percent;
                         d.charging = charging;
                         d.wifi_connected = wifi_connected;
-                        if let Some(bt_ok) = bluetooth_ready {
+                        if let Some(ref bs) = bluetooth_state {
+                            d.bluetooth_connected = self.bt_rfcomm_active && bs == "ready";
+                        } else if let Some(bt_ok) = bluetooth_ready {
                             d.bluetooth_connected = self.bt_rfcomm_active && bt_ok;
                         }
                         d.last_updated = Local::now();
@@ -2779,6 +2806,9 @@ impl eframe::App for RustLinkApp {
                     &mut self.active_tab,
                     compact_rail,
                     self.win_toast_block_reason.as_deref(),
+                    self.bt_rfcomm_active,
+                    &self.bt_status_detail,
+                    self.phone_perms.as_ref(),
                     self.has_fluent_icons,
                     p,
                 );

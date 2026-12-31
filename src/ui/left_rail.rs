@@ -1,7 +1,7 @@
 use crate::icons::{self, icon_text};
 use crate::server::DesktopCommand;
 use crate::settings::{AppNotificationMode, AppSettings};
-use crate::state::{relative_time, AppData, MainTab, RingerMode};
+use crate::state::{bt_unavailable_reason, relative_time, AppData, MainTab, PhonePermissionReport, RingerMode};
 use crate::theme::{card_frame, muted_badge_pill, primary_button, secondary_button, semibold, Palette};
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Stroke, Ui};
 
@@ -29,6 +29,9 @@ pub fn render_left_rail(
     active_tab: &mut MainTab,
     compact_mode: bool,
     win_toast_block_reason: Option<&str>,
+    bt_rfcomm_active: bool,
+    bt_status_detail: &str,
+    phone_perms: Option<&PhonePermissionReport>,
     has_icons: bool,
     p: Palette,
 ) -> LeftRailActions {
@@ -98,9 +101,9 @@ pub fn render_left_rail(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let bt_col = if dev.bluetooth_connected { p.accent } else { p.text_muted };
                     let bt_tip = if dev.bluetooth_connected {
-                        "Bluetooth RFCOMM IP discovery ready"
+                        "Bluetooth RFCOMM IP discovery ready".to_string()
                     } else {
-                        "Bluetooth RFCOMM unavailable — enable Bluetooth & Nearby devices on your phone"
+                        bt_unavailable_reason(bt_rfcomm_active, bt_status_detail, phone_perms)
                     };
                     ui.label(icon_text(icons::BLUETOOTH, 13.0, bt_col, has_icons))
                         .on_hover_text(bt_tip);
@@ -127,10 +130,25 @@ pub fn render_left_rail(
             } else if !dev.bluetooth_connected {
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("BT discovery off • Grant Nearby devices on phone for auto-IP recovery.")
+                    RichText::new(bt_unavailable_reason(bt_rfcomm_active, bt_status_detail, phone_perms))
                         .size(11.5)
                         .color(p.text_muted),
                 );
+            }
+            if dev.connected
+                && let Some(rep) = phone_perms
+            {
+                let missing = rep.missing_labels();
+                if !missing.is_empty() {
+                    ui.add_space(4.0);
+                    let short = if missing.len() <= 2 {
+                        format!("Missing on phone: {}", missing.join(", "))
+                    } else {
+                        format!("Missing on phone: {}, {} +{} more", missing[0], missing[1], missing.len() - 2)
+                    };
+                    ui.label(RichText::new(short).size(11.0).color(p.warning))
+                        .on_hover_text(format!("Grant in RustLink → Permissions on your phone:\n• {}", missing.join("\n• ")));
+                }
             }
 
             if !compact_mode {

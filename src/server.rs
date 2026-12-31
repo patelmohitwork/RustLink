@@ -135,12 +135,17 @@ pub enum ServerEvent {
         device_id: String,
         connected: bool,
     },
+    Hello {
+        device_id: String,
+        report: crate::state::PhonePermissionReport,
+    },
     StatusUpdate {
         device_id: String,
         battery_percent: u8,
         charging: bool,
         wifi_connected: bool,
         bluetooth_ready: Option<bool>,
+        bluetooth_state: Option<String>,
     },
     IncomingMessage {
         sender: String,
@@ -2638,17 +2643,47 @@ fn handle_ws_text_message(txt: &str, state: &SharedServer, device_id: &str) {
                 let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
                 match kind {
                     "ping" => {}
+                    "hello" => {
+                        let p = v.get("permissions");
+                        let bp = |k: &str| p.and_then(|m| m.get(k)).and_then(|x| x.as_bool());
+                        let report = crate::state::PhonePermissionReport {
+                            app_version: v.get("app_version").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            android_sdk: v.get("android_sdk").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+                            bluetooth_state: v.get("bluetooth_state").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                            nearby_devices: bp("nearby_devices"),
+                            notifications_post: bp("notifications_post"),
+                            notification_listener: bp("notification_listener"),
+                            sms_read: bp("sms_read"),
+                            contacts_read: bp("contacts_read"),
+                            call_log_read: bp("call_log_read"),
+                            phone_state: bp("phone_state"),
+                            answer_calls: bp("answer_calls"),
+                            photos_read: bp("photos_read"),
+                            camera: bp("camera"),
+                            accessibility: bp("accessibility"),
+                            battery_unrestricted: bp("battery_unrestricted"),
+                        };
+                        let _ = state.tx_to_ui.send(ServerEvent::Hello {
+                            device_id: device_id.to_string(),
+                            report,
+                        });
+                    }
                     "status" => {
                         let battery_percent = v.get("battery_percent").and_then(|x| x.as_u64()).unwrap_or(85) as u8;
                         let charging = v.get("charging").and_then(|x| x.as_bool()).unwrap_or(false);
                         let wifi_connected = v.get("wifi_connected").and_then(|x| x.as_bool()).unwrap_or(true);
                         let bluetooth_ready = v.get("bluetooth_ready").and_then(|x| x.as_bool());
+                        let bluetooth_state = v
+                            .get("bluetooth_state")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string());
                         let _ = state.tx_to_ui.send(ServerEvent::StatusUpdate {
                             device_id: device_id.to_string(),
                             battery_percent: battery_percent.min(100),
                             charging,
                             wifi_connected,
                             bluetooth_ready,
+                            bluetooth_state,
                         });
                     }
                     "message" => {
@@ -3335,6 +3370,23 @@ mod tests {
         let _ = std::fs::remove_dir(chunk_root_dir(&std::env::temp_dir()));
         drop(db);
         cleanup_db(&tmp_db);
+    }
+
+    #[test]
+    fn phone_permission_report_and_bt_reasons() {
+        let r = crate::state::PhonePermissionReport {
+            app_version: "0.4.1".into(),
+            android_sdk: 36,
+            bluetooth_state: "not_paired".into(),
+            nearby_devices: Some(true),
+            accessibility: Some(false),
+            notification_listener: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(r.missing_labels(), vec!["Notification access", "Accessibility (cast touch/shot)"]);
+        assert!(crate::state::bt_unavailable_reason(true, "", Some(&r)).contains("Pair this PC"));
+        assert!(crate::state::bt_unavailable_reason(false, "WSA 10048", Some(&r)).contains("WSA 10048"));
+        assert!(crate::state::bt_unavailable_reason(true, "", None).contains("Check Bluetooth"));
     }
 
     #[test]

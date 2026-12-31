@@ -7,6 +7,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
@@ -85,6 +87,9 @@ class RustLinkSyncService : Service() {
     private var backoffMs = 2000L
     private var networkRegistered = false
     private var batteryRegistered = false
+    private var btReceiverRegistered = false
+    @Volatile
+    private var lastSentHelloJson = ""
     private var observersRegistered = false
     private var callListenerRegistered = false
     private var telephonyCallback: Any? = null
@@ -136,6 +141,20 @@ class RustLinkSyncService : Service() {
             if (nowPair != lastBattery) {
                 lastBattery = nowPair
                 sendStatusUpdate(pct, charging)
+            }
+        }
+    }
+
+    private val btReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (!_state.value.connected) return
+            when (intent?.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED,
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    sendHelloPacket(force = false)
+                    val (pct, chg) = AppUtils.getBatteryStatus(this@RustLinkSyncService)
+                    sendStatusUpdate(pct, chg)
+                }
             }
         }
     }
@@ -192,6 +211,7 @@ class RustLinkSyncService : Service() {
             )
         }
         registerBattery()
+        registerBtReceiver()
         registerNetwork()
         registerObservers()
         registerCallStateListener()
@@ -273,6 +293,7 @@ class RustLinkSyncService : Service() {
         if (instance === this) instance = null
         closeSocket(cancelImmediately = true)
         if (batteryRegistered) runCatching { unregisterReceiver(batteryReceiver) }
+        if (btReceiverRegistered) runCatching { unregisterReceiver(btReceiver) }
         if (networkRegistered) {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             runCatching { cm.unregisterNetworkCallback(networkCallback) }
@@ -292,6 +313,17 @@ class RustLinkSyncService : Service() {
         runCatching {
             registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             batteryRegistered = true
+        }
+    }
+
+    private fun registerBtReceiver() {
+        runCatching {
+            val f = IntentFilter().apply {
+                addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            }
+            registerReceiver(btReceiver, f)
+            btReceiverRegistered = true
         }
     }
 
@@ -659,6 +691,7 @@ class RustLinkSyncService : Service() {
                         registerCallStateListener()
                         val (pct, chg) = AppUtils.getBatteryStatus(this@RustLinkSyncService)
                         lastBattery = pct to chg
+                        sendHelloPacket(force = true)
                         sendStatusUpdate(pct, chg)
                         val store = (application as RustLinkApp).store
                         if (store.isPendingClipboardPush() && store.loadSettings().clipboardSync) {
@@ -1605,15 +1638,56 @@ class RustLinkSyncService : Service() {
         }
     }
 
+    private fun buildHelloPacket(): JSONObject {
+        fun granted(perm: String): Boolean =
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        val btState = EndpointProber.bluetoothState(this, activePc?.btMac)
+        val mediaPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val perms = JSONObject()
+            .put("nearby_devices", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) granted(Manifest.permission.BLUETOOTH_CONNECT) else true)
+            .put("notifications_post", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) granted(Manifest.permission.POST_NOTIFICATIONS) else true)
+            .put("notification_listener", AppUtils.isNotificationListenerGranted(this))
+            .put("sms_read", granted(Manifest.permission.READ_SMS))
+            .put("contacts_read", granted(Manifest.permission.READ_CONTACTS))
+            .put("call_log_read", granted(Manifest.permission.READ_CALL_LOG))
+            .put("phone_state", granted(Manifest.permission.READ_PHONE_STATE))
+            .put("answer_calls", granted(Manifest.permission.ANSWER_PHONE_CALLS))
+            .put("photos_read", granted(mediaPerm))
+            .put("camera", granted(Manifest.permission.CAMERA))
+            .put("accessibility", RustLinkAccessibilityService.isConnected())
+            .put("battery_unrestricted", AppUtils.isBatteryUnrestricted(this))
+        return JSONObject()
+            .put("type", "hello")
+            .put("app_version", work.mohitpatel.rustlink.BuildConfig.VERSION_NAME)
+            .put("android_sdk", Build.VERSION.SDK_INT)
+            .put("bluetooth_state", btState)
+            .put("permissions", perms)
+    }
+
+    private fun sendHelloPacket(force: Boolean = false) {
+        if (!_state.value.connected) return
+        val pkt = buildHelloPacket()
+        val raw = pkt.toString()
+        if (!force && raw == lastSentHelloJson) return
+        if (sendJson(pkt)) {
+            lastSentHelloJson = raw
+        }
+    }
+
     private fun sendStatusUpdate(batteryPct: Int, charging: Boolean) {
-        val btReady = EndpointProber.isBluetoothReadyForPc(this, activePc?.btMac)
+        val btState = EndpointProber.bluetoothState(this, activePc?.btMac)
         sendJson(
             JSONObject()
                 .put("type", "status")
                 .put("battery_percent", batteryPct)
                 .put("charging", charging)
                 .put("wifi_connected", AppUtils.isWifiConnected(this))
-                .put("bluetooth_ready", btReady)
+                .put("bluetooth_ready", btState == "ready")
+                .put("bluetooth_state", btState)
         )
     }
 
@@ -1869,6 +1943,12 @@ class RustLinkSyncService : Service() {
         }
 
         fun sendEvent(obj: JSONObject): Boolean = instance?.sendJson(obj) ?: false
+
+        fun notifyHelloUpdated() {
+            val svc = instance ?: return
+            if (!_state.value.connected) return
+            svc.sendHelloPacket(force = false)
+        }
 
         fun currentTarget(): Pair<PairedPc, String>? = instance?.getCurrentTarget()
 

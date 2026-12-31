@@ -64,6 +64,71 @@ impl RingerMode {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhonePermissionReport {
+    pub app_version: String,
+    pub android_sdk: u32,
+    pub bluetooth_state: String,
+    pub nearby_devices: Option<bool>,
+    pub notifications_post: Option<bool>,
+    pub notification_listener: Option<bool>,
+    pub sms_read: Option<bool>,
+    pub contacts_read: Option<bool>,
+    pub call_log_read: Option<bool>,
+    pub phone_state: Option<bool>,
+    pub answer_calls: Option<bool>,
+    pub photos_read: Option<bool>,
+    pub camera: Option<bool>,
+    pub accessibility: Option<bool>,
+    pub battery_unrestricted: Option<bool>,
+}
+
+impl PhonePermissionReport {
+    /// Human-readable labels for permissions explicitly reported as missing by the phone.
+    pub fn missing_labels(&self) -> Vec<&'static str> {
+        let checks = [
+            (self.nearby_devices, "Nearby devices"),
+            (self.notification_listener, "Notification access"),
+            (self.notifications_post, "Notifications"),
+            (self.sms_read, "SMS"),
+            (self.contacts_read, "Contacts"),
+            (self.call_log_read, "Call log"),
+            (self.phone_state, "Phone state"),
+            (self.answer_calls, "Answer/end calls"),
+            (self.photos_read, "Photos"),
+            (self.camera, "Camera"),
+            (self.accessibility, "Accessibility (cast touch/shot)"),
+            (self.battery_unrestricted, "Unrestricted battery"),
+        ];
+        checks
+            .into_iter()
+            .filter_map(|(flag, label)| if flag == Some(false) { Some(label) } else { None })
+            .collect()
+    }
+}
+
+/// Returns a specific, honest reason why Bluetooth auto-IP discovery is unavailable.
+pub fn bt_unavailable_reason(
+    pc_rfcomm_active: bool,
+    pc_bt_detail: &str,
+    report: Option<&PhonePermissionReport>,
+) -> String {
+    if !pc_rfcomm_active {
+        let d = pc_bt_detail.trim();
+        if !d.is_empty() {
+            return format!("BT discovery off • PC: {d}");
+        }
+        return "BT discovery off • PC Bluetooth listener unavailable.".into();
+    }
+    match report.map(|r| r.bluetooth_state.as_str()).unwrap_or("") {
+        "no_permission" => "BT discovery off • Grant Nearby devices permission on phone.".into(),
+        "bt_off" => "BT discovery off • Turn on Bluetooth on phone.".into(),
+        "not_paired" => "BT discovery off • Pair this PC in phone Bluetooth settings.".into(),
+        "no_mac" => "BT discovery off • PC Bluetooth MAC not available.".into(),
+        _ => "BT discovery off • Check Bluetooth & Nearby devices on phone.".into(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub id: String,

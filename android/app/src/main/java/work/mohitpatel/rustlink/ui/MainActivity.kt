@@ -758,6 +758,7 @@ class MainActivity : AppCompatActivity() {
         val items = buildPermissionItems()
         val grantedCount = items.count { it.granted }
         val totalCount = items.size
+        RustLinkSyncService.notifyHelloUpdated()
         val notifOk = AppUtils.isNotificationListenerGranted(this)
         val battOk = AppUtils.isBatteryUnrestricted(this)
 

@@ -305,20 +305,25 @@ object EndpointProber {
     }
 
     @SuppressLint("MissingPermission")
-    fun isBluetoothReadyForPc(context: Context, btMac: String?): Boolean {
-        if (btMac.isNullOrBlank()) return false
+    fun bluetoothState(context: Context, btMac: String?): String {
+        if (btMac.isNullOrBlank()) return "no_mac"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         ) {
-            return false
+            return "no_permission"
         }
-        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
-        val adapter = bm.adapter ?: return false
-        if (!adapter.isEnabled) return false
+        val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return "bt_off"
+        val adapter = bm.adapter ?: return "bt_off"
+        if (!adapter.isEnabled) return "bt_off"
         val norm = btMac.trim().uppercase()
-        return runCatching { adapter.bondedDevices.any { it.address.equals(norm, ignoreCase = true) } }
+        val paired = runCatching { adapter.bondedDevices.any { it.address.equals(norm, ignoreCase = true) } }
             .getOrDefault(false)
+        return if (paired) "ready" else "not_paired"
     }
+
+    @SuppressLint("MissingPermission")
+    fun isBluetoothReadyForPc(context: Context, btMac: String?): Boolean =
+        bluetoothState(context, btMac) == "ready"
 
     @SuppressLint("MissingPermission")
     suspend fun testBluetoothDiscovery(
