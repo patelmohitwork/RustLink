@@ -8,35 +8,35 @@
     assets: [
       {
         name: "RustLink-v0.4.0-windows-x64.zip",
-        size: 6100000,
+        size: 6875116,
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/RustLink-v0.4.0-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Installer + Portable",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
-        sha256: ""
+        sha256: "00e89bedf5818d70ddf946b23f23263a31a681d46aee5afdc360fb5e313d7108"
       },
       {
         name: "rustlink.exe",
-        size: 14100000,
+        size: 14198784,
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
-        sha256: ""
+        sha256: "01af7c5722ee26ce3dd123cd2fd5613e8a7680d01675bc0f408c4afc5877b410"
       },
       {
         name: "RustLink-v0.4.0-android-universal.apk",
-        size: 24090000,
+        size: 24089602,
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/RustLink-v0.4.0-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
-        sha256: ""
+        sha256: "ea1f336e5745a019a05dcd59fffe214423dd2351de51dd3d2287ada93a286470"
       },
       {
         name: "SHA256SUMS.txt",
-        size: 320,
+        size: 281,
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.0/SHA256SUMS.txt`,
         label: "Checksums",
         desc: "SHA-256 verification digests for every asset published in this release.",
-        sha256: ""
+        sha256: "55ebffc9e41d2756cf17e7395f122048b047fcf085d8bef08c3f3339f733e892"
       }
     ]
   };

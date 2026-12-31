@@ -1,12 +1,12 @@
 {
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Fast, low-memory, privacy-first Windows companion for Android built with Rust and native Kotlin.",
   "homepage": "https://rustlink.mohitpatel.work/",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/patelmohitwork/RustLink/releases/download/v0.3.1/RustLink-v0.3.1-windows-x64.zip",
-      "hash": "7a14aa809ab46d7784d9296e7258837d7adcca8af50371d54b5d35a6ea11f7c2"
+      "url": "https://github.com/patelmohitwork/RustLink/releases/download/v0.4.0/RustLink-v0.4.0-windows-x64.zip",
+      "hash": "00e89bedf5818d70ddf946b23f23263a31a681d46aee5afdc360fb5e313d7108"
     }
   },
   "bin": "rustlink.exe",
