@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: PatelMohitWork.RustLink
-PackageVersion: 0.4.3
+PackageVersion: 0.4.4
 PackageLocale: en-US
 Publisher: Mohit Patel
 PublisherUrl: https://rustlink.mohitpatel.work/
@@ -18,6 +18,6 @@ Tags:
   - file-transfer
   - screen-mirroring
   - rust
-ReleaseNotesUrl: https://github.com/patelmohitwork/RustLink/releases/tag/v0.4.3
+ReleaseNotesUrl: https://github.com/patelmohitwork/RustLink/releases/tag/v0.4.4
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
