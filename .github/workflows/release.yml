@@ -123,6 +123,10 @@ jobs:
         with:
           gradle-version: "9.4.1"
 
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Decode Android release keystore
         shell: bash
         env:
@@ -142,10 +146,6 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$KS_PATH"
           test -s "$KS_PATH"
           echo "ANDROID_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
-
-      - name: Run Android unit tests
-        working-directory: android
-        run: gradle testDebugUnitTest --no-daemon
 
       - name: Build universal release APK
         working-directory: android
