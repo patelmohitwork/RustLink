@@ -12,7 +12,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/RustLink-v0.4.3-windows-x64.zip`,
         label: "Windows 10/11 (x64) · Installer + Portable",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
-        sha256: ""
+        sha256: "f22b2f8113eba7909dc5f62ebe23d3821ec0cf8927c7b7c242967532622f598d"
       },
       {
         name: "rustlink.exe",
@@ -20,7 +20,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
-        sha256: ""
+        sha256: "5ed963dd3ac3ef66337be5c6e58734dd71bf438735030d0fc95df94850e5cf4a"
       },
       {
         name: "RustLink-v0.4.3-android-universal.apk",
@@ -28,7 +28,7 @@
         browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/RustLink-v0.4.3-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
-        sha256: ""
+        sha256: "696c3dd951babc90b294d11dc36b81bd08de30728da28a7604c43f07ac20c09b"
       },
       {
         name: "SHA256SUMS.txt",
