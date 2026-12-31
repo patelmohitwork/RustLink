@@ -2,38 +2,46 @@
   const REPO = "patelmohitwork/RustLink";
   const RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
   const FALLBACK_RELEASE = {
-    tag_name: "v0.4.3",
-    published_at: "2026-12-31T09:12:00Z",
-    html_url: `https://github.com/${REPO}/releases/tag/v0.4.3`,
+    tag_name: "v0.4.4",
+    published_at: "2026-12-31T15:15:00Z",
+    html_url: `https://github.com/${REPO}/releases/tag/v0.4.4`,
     assets: [
       {
-        name: "RustLink-v0.4.3-windows-x64.zip",
+        name: "RustLink-v0.4.4-Setup-x64.exe",
+        size: 6200000,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-Setup-x64.exe`,
+        label: "Windows 10/11 (x64) · Setup Installer",
+        desc: "Inno Setup installer (per-user by default, optional desktop shortcut & startup entry, AUMID toast registration).",
+        sha256: ""
+      },
+      {
+        name: "RustLink-v0.4.4-windows-x64.zip",
         size: 6875116,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/RustLink-v0.4.3-windows-x64.zip`,
-        label: "Windows 10/11 (x64) · Installer + Portable",
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-windows-x64.zip`,
+        label: "Windows 10/11 (x64) · Portable Zip",
         desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.",
-        sha256: "f22b2f8113eba7909dc5f62ebe23d3821ec0cf8927c7b7c242967532622f598d"
+        sha256: ""
       },
       {
         name: "rustlink.exe",
-        size: 14198784,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/rustlink.exe`,
+        size: 14321664,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/rustlink.exe`,
         label: "Windows 10/11 (x64) · Standalone EXE",
         desc: "Single executable with embedded fonts, full-color emoji rendering, SQLite, and static C runtime (no VC++ Redistributable required).",
-        sha256: "5ed963dd3ac3ef66337be5c6e58734dd71bf438735030d0fc95df94850e5cf4a"
+        sha256: ""
       },
       {
-        name: "RustLink-v0.4.3-android-universal.apk",
+        name: "RustLink-v0.4.4-android-universal.apk",
         size: 24093698,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/RustLink-v0.4.3-android-universal.apk`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/RustLink-v0.4.4-android-universal.apk`,
         label: "Android 8.0–16 · Universal APK (work.mohitpatel.rustlink)",
         desc: "Includes all 4 ABIs (arm64-v8a, armeabi-v7a, x86, x86_64) plus bundled offline Google ML Kit barcode scanner.",
-        sha256: "696c3dd951babc90b294d11dc36b81bd08de30728da28a7604c43f07ac20c09b"
+        sha256: ""
       },
       {
         name: "SHA256SUMS.txt",
-        size: 281,
-        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.3/SHA256SUMS.txt`,
+        size: 360,
+        browser_download_url: `https://github.com/${REPO}/releases/download/v0.4.4/SHA256SUMS.txt`,
         label: "Checksums",
         desc: "SHA-256 verification digests for every asset published in this release.",
         sha256: ""
@@ -272,8 +280,11 @@
   // Describe release assets nicely
   function describeAsset(asset) {
     const n = asset.name.toLowerCase();
+    if (n.endsWith("-setup-x64.exe")) {
+      return { label: "Windows 10/11 (x64) · Setup Installer", desc: "Recommended. Inno Setup installer with per-user install, optional desktop shortcut & startup entry, and Windows Toast AUMID registration.", primary: true };
+    }
     if (n.endsWith("-windows-x64.zip")) {
-      return { label: "Windows 10/11 (x64) · Installer + Portable", desc: "Recommended. Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.", primary: true };
+      return { label: "Windows 10/11 (x64) · Portable Zip", desc: "Includes static-CRT rustlink.exe (zero external DLLs), Install-RustLink.cmd (per-user, no admin), Uninstall-RustLink.cmd, LICENSE, and README.txt.", primary: false };
     }
     if (n === "rustlink.exe") {
       return { label: "Windows 10/11 (x64) · Standalone EXE", desc: "Single executable with embedded fonts, icons, bundled SQLite, and static C runtime (no VC++ Redistributable required).", primary: false };
@@ -299,10 +310,11 @@
 
     const list = document.getElementById("downloadList");
     const order = a => {
-      if (a.name.endsWith("-windows-x64.zip")) return 0;
-      if (a.name === "rustlink.exe") return 1;
-      if (a.name.endsWith(".apk")) return 2;
-      return 3;
+      if (a.name.endsWith("-Setup-x64.exe")) return 0;
+      if (a.name.endsWith("-windows-x64.zip")) return 1;
+      if (a.name === "rustlink.exe") return 2;
+      if (a.name.endsWith(".apk")) return 3;
+      return 4;
     };
     const sorted = [...(rel.assets || [])].sort((a, b) => order(a) - order(b));
     list.innerHTML = sorted.map(asset => {
@@ -340,7 +352,7 @@
     });
   }
 
-  // Render immediately with verified v0.4.3 fallback, then hydrate live from GitHub Releases API
+  // Render immediately with verified v0.4.4 fallback, then hydrate live from GitHub Releases API
   renderRelease(FALLBACK_RELEASE, {}, false);
 
   (async () => {

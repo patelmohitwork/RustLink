@@ -23,8 +23,8 @@ android {
         applicationId = "work.mohitpatel.rustlink"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.4.3"
+        versionCode = 12
+        versionName = "0.4.4"
     }
 
     signingConfigs {
@@ -93,4 +93,5 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.4.1")
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -141,6 +141,7 @@ flowchart LR
 - **Guest "Web Send" Link & Remote Phone File Browser (`v0.4.0`):** Ephemeral local HTTP upload/share server (`port+1`) with 24-hex CSPRNG token, QR code, expiry (`15/30/60 min`), and `250 MB` cap for guests without the app; remote `MediaStore` browser (`Downloads`, `DCIM`, `Pictures`, `Documents`, `Music`) with Download/Delete actions.
 - **One-Click Screenshot, Phone-as-Scanner & PC → Phone Text (`v0.4.0`):** Capture phone screenshots via Android 11+ `AccessibilityService.takeScreenshot()` (`Shot`, tray menu, or `Ctrl+Shift+S`); scan barcodes/QR directly to the PC clipboard or documents to crisp PDF/PNG via `ScannerActivity`; send text from **Control screen** as a heads-up Android notification (`rustlink_pc_text`, tap copies to clipboard).
 - **Encrypted Backup Wizard, Camera Roll Auto-Backup & USB Direct Mode (`v0.4.0`):** AES-256-GCM `.rlbak` backups (optional passphrase or DPAPI Vault key) with portable `contacts.vcf`/`messages.json`/`messages.csv`/`calls.csv`/`apps.csv` exports and preview-before-restore; automatic Wi-Fi Camera Roll backup; automatic `adb reverse` USB Direct probing (`127.0.0.1` first).
+- **Native WinRT Toasts, Health Panel, Chunk GC, 2× Parallel Uploads & CI Installer (`v0.4.4`):** Native WinRT Toast API (`windows 0.62.2`, zero PowerShell spawn, interactive **Copy OTP** button), clickable **Health & phone permissions** modal (`Send prompt to phone`, `Copy diagnostics`), hourly stale chunk GC (>48h dirs / >1h `.tmp`), encrypted persistent Android upload queue, **2× parallel `16 MiB` chunk uploads**, Android JUnit tests, uniform `34 px` Settings buttons, and automated Inno Setup `Setup-x64.exe` CI builds.
 - **Notification Deduplication DB & `PackageInstaller.Session` OTA (`v0.4.3`):** Privacy-safe SHA-256 deduplication tables on both PC (`notification_seen`) and Android (`rustlink_notif_dedupe.db`) suppress repeated alerts across reconnects/dismissals while allowing content updates; Android OTA updates now stream directly through `PackageInstaller.Session` with explicit failure feedback instead of stalling on ColorOS 16.
 - **Structured `hello` Permission & Bluetooth Reporting (`v0.4.2`):** Android reports exact `bluetooth_state` (`ready`/`no_permission`/`bt_off`/`not_paired`/`no_mac`) and 12 permission flags on connect, Bluetooth state changes, and resume so PC shows accurate diagnostics instead of generic warnings.
 - **Notification Replies, Windows Toast Health & UI Polish (`v0.4.0`):** Expanded Android quick-reply extraction (`WearableExtender`, `sbn.key`), automatic Windows `AppUserModelId\RustLink` registration with live toast-disabled warnings and test button, UTF-16LE `-EncodedCommand` toast delivery with tray balloon fallback, and consistent alignment across all 23 screens.
@@ -173,7 +174,7 @@ Native Kotlin + ViewBinding (`work.mohitpatel.rustlink`, `minSdk 26`, `targetSdk
 **Optional:** `adb` (USB/wireless phone control) and `ffmpeg` (H.264 screen streaming where supported).
 
 ```powershell
-# Run unit tests (37 tests)
+# Run unit tests (38 Rust tests)
 cargo test
 
 # Build optimized low-memory release binary (~13.5 MB static CRT)
@@ -225,7 +226,7 @@ This project is actively evolving. Here is the honest checklist of known gaps an
 - [ ] **Large-File (100 MB–2 GB) Field Benchmark:** Run real multi-hundred-MB and 2 GB PC↔phone transfer stress benchmarks across Wi-Fi and Tailscale.
 
 ### Desktop (Windows)
-- [ ] **Native Windows Toast API:** Replace PowerShell-invoked toast notifications with direct WinRT / `windows-rs` toast calls for instant zero-spawn alerts.
+- [x] **Native Windows Toast API (`v0.4.4`):** Replaced PowerShell-invoked toast notifications with direct WinRT (`windows 0.62.2`) calls for instant zero-spawn alerts, interactive **Copy OTP** button, and smoother `<progress>` bar updates.
 - [ ] **Installer & Package Managers:** Inno Setup script (`packaging/rustlink.iss`), Scoop manifest, and `winget` manifests are drafted in `packaging/` — still needs code signing, compiled `.exe` installer release asset, and submission to Scoop/winget repos.
 - [ ] **Multi-Device Switching Polish:** Support viewing/switching between multiple paired phones cleanly with per-device settings and connection history.
 - [ ] **Classic Bluetooth HFP Audio Routing:** Route active phone call audio (mic/speaker) to Windows over Bluetooth HFP.

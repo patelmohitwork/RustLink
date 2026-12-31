@@ -7,7 +7,7 @@ use crate::settings::{
 };
 use crate::state::{AppData, FeatureSettingsTab, SettingsSection};
 use crate::theme::{
-    card_frame, heading, mono, search_input, secondary_button, segmented_pill,
+    card_frame, danger_button, heading, mono, search_input, secondary_button, segmented_pill,
     semibold, setting_toggle_row, Palette,
 };
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Ui};
@@ -454,20 +454,19 @@ fn render_general(ui: &mut Ui, s: &mut AppSettings, actions: &mut SettingsAction
     ui.add_space(14.0);
     section_header(ui, "Keyboard shortcuts & preview data", p);
     card_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("View keyboard shortcuts").clicked() {
+            if secondary_button(ui, "View keyboard shortcuts", p).clicked() {
                 actions.open_shortcuts = true;
             }
-            if ui.button("Windows Startup settings").clicked() {
+            if secondary_button(ui, "Windows Startup settings", p).clicked() {
                 platform::open_path_or_url("ms-settings:startupapps");
             }
-            if ui.button("Windows Notification settings").clicked() {
+            if secondary_button(ui, "Windows Notification settings", p).clicked() {
                 platform::open_path_or_url("ms-settings:notifications");
             }
-            if ui
-                .button(RichText::new("Quit RustLink").color(p.danger))
-                .clicked()
-            {
+            if danger_button(ui, "Quit RustLink", p).clicked() {
                 actions.quit_app = true;
             }
         });
@@ -1152,18 +1151,20 @@ fn render_features(
             );
             ui.add_space(6.0);
             card_frame(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(RichText::new("Transferred files will save to").strong().color(p.text_primary));
                 ui.label(RichText::new(&s.file_transfer_folder).size(12.5).color(p.text_secondary));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Change Folder").clicked() {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if secondary_button(ui, "Change Folder", p).clicked() {
                         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                             s.file_transfer_folder = dir.to_string_lossy().to_string();
                             dirty = true;
                             actions.update_download_dir = true;
                         }
                     }
-                    if ui.button("Open folder").clicked() {
+                    if secondary_button(ui, "Open folder", p).clicked() {
                         let _ = std::fs::create_dir_all(&s.file_transfer_folder);
                         platform::open_path_or_url(&s.file_transfer_folder);
                     }

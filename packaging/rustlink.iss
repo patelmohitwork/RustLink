@@ -2,7 +2,7 @@
 ; Build: iscc packaging\rustlink.iss
 
 #define MyAppName "RustLink"
-#define MyAppVersion "0.4.3"
+#define MyAppVersion "0.4.4"
 #define MyAppPublisher "Mohit Patel"
 #define MyAppURL "https://rustlink.mohitpatel.work/"
 #define MyAppExeName "rustlink.exe"

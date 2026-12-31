@@ -210,6 +210,9 @@ class MainActivity : AppCompatActivity() {
                     toast("Copied text from PC")
                 }
             }
+            ACTION_OPEN_PERMISSIONS -> {
+                showScreen(Screen.PERMISSIONS)
+            }
             Intent.ACTION_VIEW -> {
                 intent.dataString?.let {
                     showScreen(Screen.QR)
@@ -1487,6 +1490,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val ACTION_COPY_PC_TEXT = "work.mohitpatel.rustlink.COPY_PC_TEXT"
+        const val ACTION_OPEN_PERMISSIONS = "work.mohitpatel.rustlink.OPEN_PERMISSIONS"
         const val EXTRA_COPY_TEXT = "extra_copy_text"
     }
 }

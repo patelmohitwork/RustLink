@@ -221,4 +221,83 @@ class SecureStore(context: Context) {
     }
 
     fun isPendingClipboardPush(): Boolean = prefs.getBoolean("clip_pending_push", false)
+
+    data class PendingUpload(
+        val id: String,
+        val uriString: String,
+        val filename: String,
+        val kind: work.mohitpatel.rustlink.model.TransferKind,
+        val totalBytes: Long,
+        val createdMs: Long
+    )
+
+    fun loadPendingUploads(): List<PendingUpload> {
+        val enc = prefs.getString("pending_uploads_enc", null) ?: return emptyList()
+        val json = decryptString(enc) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val uri = o.optString("uri")
+                    val name = o.optString("name")
+                    if (id.isNotBlank() && uri.isNotBlank() && name.isNotBlank()) {
+                        add(
+                            PendingUpload(
+                                id = id,
+                                uriString = uri,
+                                filename = name,
+                                kind = runCatching {
+                                    work.mohitpatel.rustlink.model.TransferKind.valueOf(o.optString("kind"))
+                                }.getOrDefault(work.mohitpatel.rustlink.model.TransferKind.FILE),
+                                totalBytes = o.optLong("total", 0L),
+                                createdMs = o.optLong("ts", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsertPendingUpload(item: PendingUpload) {
+        val updated = (listOf(item) + loadPendingUploads().filterNot { it.id == item.id }).take(20)
+        val arr = JSONArray().apply {
+            updated.forEach { u ->
+                put(
+                    JSONObject()
+                        .put("id", u.id)
+                        .put("uri", u.uriString)
+                        .put("name", u.filename)
+                        .put("kind", u.kind.name)
+                        .put("total", u.totalBytes)
+                        .put("ts", u.createdMs)
+                )
+            }
+        }
+        prefs.edit().putString("pending_uploads_enc", encryptString(arr.toString())).apply()
+    }
+
+    fun removePendingUpload(id: String) {
+        val remaining = loadPendingUploads().filterNot { it.id == id }
+        if (remaining.isEmpty()) {
+            prefs.edit().remove("pending_uploads_enc").apply()
+            return
+        }
+        val arr = JSONArray().apply {
+            remaining.forEach { u ->
+                put(
+                    JSONObject()
+                        .put("id", u.id)
+                        .put("uri", u.uriString)
+                        .put("name", u.filename)
+                        .put("kind", u.kind.name)
+                        .put("total", u.totalBytes)
+                        .put("ts", u.createdMs)
+                )
+            }
+        }
+        prefs.edit().putString("pending_uploads_enc", encryptString(arr.toString())).apply()
+    }
 }

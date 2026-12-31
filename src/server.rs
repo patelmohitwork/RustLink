@@ -668,6 +668,7 @@ pub enum DesktopCommand {
         text: Option<String>,
     },
     SyncNow,
+    OpenPermissions,
     SendNotification {
         text: String,
     },
@@ -840,6 +841,61 @@ fn expected_chunk_len(total_bytes: u64, chunk_size: u64, index: u64) -> Option<u
 
 fn chunk_root_dir(download_dir: &std::path::Path) -> PathBuf {
     download_dir.join(".rustlink_chunks")
+}
+
+/// Garbage-collects abandoned chunked-upload temp directories older than `max_age_ms`
+/// and orphaned `.tmp` files older than `tmp_max_age_ms` inside `<download_dir>/.rustlink_chunks`.
+pub fn gc_stale_chunk_dirs(
+    download_dir: &std::path::Path,
+    now_ms: i64,
+    max_age_ms: i64,
+    tmp_max_age_ms: i64,
+) -> usize {
+    let root = chunk_root_dir(download_dir);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let mtime_ms = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(now_ms);
+        let created_ms = std::fs::read_to_string(manifest_file_path(&path))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ResumableUploadMeta>(&raw).ok())
+            .map(|m| m.created_ms.max(mtime_ms))
+            .unwrap_or(mtime_ms);
+        if now_ms.saturating_sub(created_ms) > max_age_ms {
+            if std::fs::remove_dir_all(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        if let Ok(files) = std::fs::read_dir(&path) {
+            for f in files.flatten() {
+                let fp = f.path();
+                if fp.extension().and_then(|e| e.to_str()) == Some("tmp") {
+                    let f_ms = std::fs::metadata(&fp)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(now_ms);
+                    if now_ms.saturating_sub(f_ms) > tmp_max_age_ms {
+                        let _ = std::fs::remove_file(&fp);
+                    }
+                }
+            }
+        }
+    }
+    removed
 }
 
 fn chunk_transfer_dir(download_dir: &std::path::Path, tid: &str) -> PathBuf {
@@ -1042,7 +1098,30 @@ pub fn spawn_companion_server(
     let disc_fp_hex = cert_fp_hex_arc.clone();
     let disc_endpoints = host_ep_arc.clone();
 
+    let gc_dir_arc = download_dir_arc.clone();
+    let gc_db = db.clone();
     rt.spawn(async move {
+        // GC abandoned hidden chunk dirs (>48h) and orphaned .tmp files (>1h) on start & hourly.
+        tokio::spawn(async move {
+            const STALE_DIR_MS: i64 = 48 * 60 * 60 * 1000;
+            const STALE_TMP_MS: i64 = 60 * 60 * 1000;
+            loop {
+                let dir = gc_dir_arc.lock().map(|p| p.clone()).ok();
+                if let Some(d) = dir {
+                    let now_ms = Local::now().timestamp_millis();
+                    let removed = tokio::task::spawn_blocking(move || {
+                        gc_stale_chunk_dirs(&d, now_ms, STALE_DIR_MS, STALE_TMP_MS)
+                    })
+                    .await
+                    .unwrap_or(0);
+                    if removed > 0 {
+                        gc_db.log_audit("chunk_gc", &format!("Removed {removed} stale chunk dir(s)"));
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+
         let app = build_router(shared);
 
         let addr = format!("0.0.0.0:{port}");
@@ -3370,6 +3449,37 @@ mod tests {
         let _ = std::fs::remove_dir(chunk_root_dir(&std::env::temp_dir()));
         drop(db);
         cleanup_db(&tmp_db);
+    }
+
+    #[test]
+    fn gc_stale_chunk_dirs_removes_only_expired() {
+        let base = std::env::temp_dir().join(format!("rl_gc_test_{}", Uuid::new_v4().simple()));
+        let old_dir = chunk_transfer_dir(&base, "oldxfer1234");
+        let fresh_dir = chunk_transfer_dir(&base, "freshxfer56");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        let now_ms = Local::now().timestamp_millis();
+        // Write manifests with explicit created_ms so test doesn't depend on fs mtime spoofing
+        let mut old_m = ResumableUploadMeta {
+            transfer_id: "oldxfer1234".into(),
+            filename: "a.bin".into(),
+            total_bytes: 100,
+            chunk_size: 64 * 1024,
+            total_chunks: 1,
+            expected_sha256: None,
+            received: std::collections::BTreeMap::new(),
+            created_ms: now_ms - 50 * 3600 * 1000,
+        };
+        save_manifest_atomic(&old_dir, &old_m).unwrap();
+        let future_ms = now_ms + 50 * 3600 * 1000;
+        old_m.transfer_id = "freshxfer56".into();
+        old_m.created_ms = future_ms - 1000;
+        save_manifest_atomic(&fresh_dir, &old_m).unwrap();
+        let removed = gc_stale_chunk_dirs(&base, future_ms, 48 * 3600 * 1000, 3600 * 1000);
+        assert_eq!(removed, 1);
+        assert!(!old_dir.exists());
+        assert!(fresh_dir.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

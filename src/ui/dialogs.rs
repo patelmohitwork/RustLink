@@ -1106,3 +1106,163 @@ pub fn render_phone_files_window(
     *open = is_open;
     act
 }
+
+#[derive(Default)]
+pub struct HealthPanelActions {
+    pub refresh: bool,
+    pub prompt_phone: bool,
+    pub copy_diagnostics: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_health_panel_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    device_name: &str,
+    connected: bool,
+    lan_ip: &str,
+    port: u16,
+    cert_fp: &str,
+    endpoints: &[crate::network::NetworkEndpoint],
+    bt_rfcomm_active: bool,
+    bt_status_detail: &str,
+    phone_perms: Option<&crate::state::PhonePermissionReport>,
+    p: Palette,
+) -> HealthPanelActions {
+    let mut act = HealthPanelActions::default();
+    if !*open {
+        return act;
+    }
+    let mut is_open = *open;
+    egui::Window::new("Health & phone permissions")
+        .open(&mut is_open)
+        .collapsible(false)
+        .resizable(false)
+        .fade_in(false)
+        .frame(crate::theme::modal_frame(p))
+        .default_width(470.0)
+        .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.set_width(446.0);
+            card_frame(p).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let dot_col = if connected { p.success } else { p.warning };
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.5, dot_col);
+                    ui.label(semibold(
+                        if connected {
+                            format!("{device_name} — Connected")
+                        } else {
+                            format!("{device_name} — Offline")
+                        },
+                        13.5,
+                        p.text_primary,
+                    ));
+                    if let Some(rep) = phone_perms {
+                        if !rep.app_version.is_empty() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!("v{} • API {}", rep.app_version, rep.android_sdk))
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                );
+                            });
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let ep_text = if endpoints.is_empty() {
+                    format!("{lan_ip}:{port}")
+                } else {
+                    endpoints
+                        .iter()
+                        .map(|e| format!("{} ({}:{})", e.label, e.ip, port))
+                        .collect::<Vec<_>>()
+                        .join("  •  ")
+                };
+                ui.label(RichText::new(format!("Endpoints: {ep_text}")).size(12.0).color(p.text_secondary));
+                let short_fp: String = cert_fp.chars().take(23).collect();
+                ui.label(RichText::new(format!("TLS SHA-256: {short_fp}… (allow Private networks on TCP {port})")).size(11.5).color(p.text_muted));
+                let bt_msg = if bt_rfcomm_active && phone_perms.is_some_and(|r| r.bluetooth_state == "ready") {
+                    "Bluetooth RFCOMM: Ready for auto-IP recovery".to_string()
+                } else {
+                    crate::state::bt_unavailable_reason(bt_rfcomm_active, bt_status_detail, phone_perms)
+                };
+                let bt_col = if bt_rfcomm_active && phone_perms.is_some_and(|r| r.bluetooth_state == "ready") {
+                    p.success
+                } else {
+                    p.warning
+                };
+                ui.label(RichText::new(bt_msg).size(12.0).color(bt_col));
+            });
+
+            ui.add_space(10.0);
+            ui.label(semibold("Phone permissions (live from hello packet)", 13.0, p.text_primary));
+            ui.add_space(4.0);
+
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                if let Some(rep) = phone_perms {
+                    let rows: [(&str, &str, Option<bool>); 12] = [
+                        ("Nearby devices", "Bluetooth auto-IP discovery when networks change", rep.nearby_devices),
+                        ("Notification access", "Mirror phone alerts, quick reply, and media controls", rep.notification_listener),
+                        ("Post notifications", "Show transfer progress bars and PC text alerts on phone", rep.notifications_post),
+                        ("SMS", "Sync threads and enrich redacted Android 15 alerts", rep.sms_read),
+                        ("Contacts", "Match phone numbers to names across messages & calls", rep.contacts_read),
+                        ("Call log", "Show recent incoming, outgoing, and missed calls", rep.call_log_read),
+                        ("Phone state", "Detect live incoming/active call state", rep.phone_state),
+                        ("Answer / end calls", "Control active calls directly from your PC", rep.answer_calls),
+                        ("Photos & media", "Sync camera roll previews and Wi-Fi auto-backup", rep.photos_read),
+                        ("Camera", "Scan pairing QR codes and documents", rep.camera),
+                        ("Accessibility", "Optional wireless cast touch & one-click screenshot", rep.accessibility),
+                        ("Unrestricted battery", "Keep background sync running reliably", rep.battery_unrestricted),
+                    ];
+                    for (name, desc, state) in rows {
+                        card_frame(p).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (badge, col) = match state {
+                                    Some(true) => ("OK", p.success),
+                                    Some(false) => ("Missing", p.warning),
+                                    None => ("—", p.text_muted),
+                                };
+                                ui.vertical(|ui| {
+                                    ui.label(semibold(name, 12.5, p.text_primary));
+                                    ui.label(RichText::new(desc).size(11.0).color(p.text_muted));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(semibold(badge, 11.5, col));
+                                });
+                            });
+                        });
+                        ui.add_space(3.0);
+                    }
+                } else {
+                    card_frame(p).inner_margin(egui::Margin::symmetric(12, 12)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("No hello permission report received yet. Connect RustLink v0.4.2+ on your phone, then click Refresh status.")
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    });
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if primary_button(ui, "Refresh status", p).clicked() {
+                    act.refresh = true;
+                }
+                if secondary_button(ui, "Send prompt to phone", p).clicked() {
+                    act.prompt_phone = true;
+                }
+                if secondary_button(ui, "Copy diagnostics", p).clicked() {
+                    act.copy_diagnostics = true;
+                }
+            });
+        });
+    *open = is_open;
+    act
+}

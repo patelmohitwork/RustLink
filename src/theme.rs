@@ -346,6 +346,18 @@ pub fn secondary_button(ui: &mut egui::Ui, label: impl Into<String>, p: Palette)
     resp
 }
 
+pub fn danger_button(ui: &mut egui::Ui, label: impl Into<String>, p: Palette) -> egui::Response {
+    let text: String = label.into();
+    let btn = egui::Button::new(semibold(text.clone(), 13.0, p.danger))
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .min_size(egui::vec2(0.0, CONTROL_H));
+    let resp = ui.add(btn);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text.clone()));
+    resp
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_icon_label_btn(
     ui: &mut egui::Ui,

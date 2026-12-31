@@ -272,7 +272,6 @@ mod startup_tests {
         assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
         assert_eq!(super::progress_toast_tag("ab-12_cd34ef567890"), "rl_ab12cd34ef56");
         assert_eq!(super::progress_toast_tag("---"), "rl_default");
-        assert_eq!(super::ps_single_quote("Mohit's file.zip"), "Mohit''s file.zip");
         let px = super::build_progress_toast_xml("Receiving", "video.mp4", "");
         assert!(px.contains(r#"value="{progressValue}""#));
         assert!(px.contains(r#"valueStringOverride="{progressString}""#));
@@ -281,17 +280,12 @@ mod startup_tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn toast_ps_command_encodes_utf16le_base64() {
-        use base64::Engine as _;
-        let encoded = super::encode_ps_command("RustLink 😊");
-        let decoded_bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .expect("valid base64");
-        let utf16: Vec<u16> = decoded_bytes
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        assert_eq!(String::from_utf16(&utf16).expect("valid utf16"), "RustLink 😊");
+    fn action_toast_xml_escapes_and_includes_button() {
+        let xml = super::build_action_toast_xml("OTP <b>123456</b>", "From Bank", "", "Copy 123456", "copy_otp:123456");
+        assert!(xml.contains("&lt;b&gt;123456&lt;/b&gt;"));
+        assert!(xml.contains(r#"content="Copy 123456""#));
+        assert!(xml.contains(r#"arguments="copy_otp:123456""#));
+        assert!(xml.contains(r#"<actions>"#));
     }
 }
 
@@ -466,56 +460,243 @@ pub fn windows_toast_block_reason() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn encode_ps_command(script: &str) -> String {
-    use base64::Engine as _;
-    let utf16: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|u| u.to_le_bytes())
-        .collect();
-    base64::engine::general_purpose::STANDARD.encode(utf16)
+enum WinrtToastCmd {
+    Show {
+        title: String,
+        body: String,
+        otp_code: Option<String>,
+    },
+    Progress {
+        transfer_id: String,
+        title: String,
+        item_label: String,
+        progress: Option<f32>,
+        value_text: String,
+        status_text: String,
+        seq: u32,
+        is_initial: bool,
+    },
+    DismissProgress {
+        transfer_id: String,
+    },
 }
 
-/// Non-blocking Windows native Toast notification using UTF-16LE `-EncodedCommand` (immune to
-/// quoting, `$`, and emoji issues) with RustLink's registered AppUserModelId and instant Win32
-/// tray balloon fallback if PowerShell fails.
+#[cfg(target_os = "windows")]
+fn toast_logo_xml() -> String {
+    toast_logo_path()
+        .map(|p| {
+            let u = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
+            format!(r#"<image placement="appLogoOverride" src="{}"/>"#, xml_escape(&u))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn build_action_toast_xml(
+    title: &str,
+    body: &str,
+    logo_xml: &str,
+    action_label: &str,
+    action_arg: &str,
+) -> String {
+    let t = xml_escape(&sanitize_toast_text(title, 100));
+    let b = xml_escape(&sanitize_toast_text(body, 220));
+    let al = xml_escape(&sanitize_toast_text(action_label, 40));
+    let aa = xml_escape(action_arg);
+    format!(
+        r#"<toast><visual><binding template="ToastGeneric">{logo_xml}<text>{t}</text><text>{b}</text></binding></visual><actions><action content="{al}" arguments="{aa}" activationType="foreground"/></actions></toast>"#
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn winrt_show_toast(title: &str, body: &str, otp_code: Option<&str>) -> Result<(), String> {
+    use windows::core::{HSTRING, IInspectable};
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let logo_xml = toast_logo_xml();
+    let xml_str = if let Some(code) = otp_code {
+        build_action_toast_xml(title, body, &logo_xml, &format!("Copy {code}"), &format!("copy_otp:{code}"))
+    } else {
+        let t = xml_escape(&sanitize_toast_text(title, 100));
+        let b = xml_escape(&sanitize_toast_text(body, 220));
+        format!(
+            r#"<toast><visual><binding template="ToastGeneric">{logo_xml}<text>{t}</text><text>{b}</text></binding></visual></toast>"#
+        )
+    };
+    let doc = XmlDocument::new().map_err(|e| format!("XmlDocument::new: {e}"))?;
+    doc.LoadXml(&HSTRING::from(xml_str))
+        .map_err(|e| format!("LoadXml: {e}"))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)
+        .map_err(|e| format!("CreateToastNotification: {e}"))?;
+    if let Some(code) = otp_code {
+        let code_owned = code.to_string();
+        let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
+            let _ = set_clipboard_text(&code_owned);
+            Ok(())
+        });
+        let _ = toast.Activated(&handler);
+    }
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("RustLink"))
+        .map_err(|e| format!("CreateToastNotifierWithId: {e}"))?;
+    notifier.Show(&toast).map_err(|e| format!("Show: {e}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn winrt_upsert_progress(
+    transfer_id: &str,
+    title: &str,
+    item_label: &str,
+    progress: Option<f32>,
+    value_text: &str,
+    status_text: &str,
+    seq: u32,
+    is_initial: bool,
+) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{
+        NotificationData, ToastNotification, ToastNotificationManager,
+    };
+
+    let tag = HSTRING::from(progress_toast_tag(transfer_id));
+    let group = HSTRING::from(TOAST_PROGRESS_GROUP);
+    let val = match progress {
+        Some(p) => format!("{:.3}", p.clamp(0.0, 1.0)),
+        None => "indeterminate".to_string(),
+    };
+    let v_str = sanitize_toast_text(value_text, 40);
+    let s_str = sanitize_toast_text(status_text, 80);
+
+    let data = NotificationData::new().map_err(|e| format!("NotificationData::new: {e}"))?;
+    let vals = data.Values().map_err(|e| format!("data.Values: {e}"))?;
+    vals.Insert(&HSTRING::from("progressValue"), &HSTRING::from(val))
+        .map_err(|e| format!("Insert progressValue: {e}"))?;
+    vals.Insert(&HSTRING::from("progressString"), &HSTRING::from(v_str))
+        .map_err(|e| format!("Insert progressString: {e}"))?;
+    vals.Insert(&HSTRING::from("progressStatus"), &HSTRING::from(s_str))
+        .map_err(|e| format!("Insert progressStatus: {e}"))?;
+    data.SetSequenceNumber(seq)
+        .map_err(|e| format!("SetSequenceNumber: {e}"))?;
+
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("RustLink"))
+        .map_err(|e| format!("CreateToastNotifierWithId: {e}"))?;
+    if is_initial {
+        let xml_str = build_progress_toast_xml(title, item_label, &toast_logo_xml());
+        let doc = XmlDocument::new().map_err(|e| format!("XmlDocument::new: {e}"))?;
+        doc.LoadXml(&HSTRING::from(xml_str))
+            .map_err(|e| format!("LoadXml: {e}"))?;
+        let toast = ToastNotification::CreateToastNotification(&doc)
+            .map_err(|e| format!("CreateToastNotification: {e}"))?;
+        toast.SetTag(&tag).map_err(|e| format!("SetTag: {e}"))?;
+        toast.SetGroup(&group).map_err(|e| format!("SetGroup: {e}"))?;
+        toast.SetData(&data).map_err(|e| format!("SetData: {e}"))?;
+        notifier.Show(&toast).map_err(|e| format!("Show: {e}"))?;
+    } else {
+        let _ = notifier.UpdateWithTagAndGroup(&data, &tag, &group);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn winrt_dismiss_progress(transfer_id: &str) {
+    use windows::core::HSTRING;
+    use windows::UI::Notifications::ToastNotificationManager;
+    if let Ok(history) = ToastNotificationManager::History() {
+        let _ = history.RemoveGroupedTagWithId(
+            &HSTRING::from(progress_toast_tag(transfer_id)),
+            &HSTRING::from(TOAST_PROGRESS_GROUP),
+            &HSTRING::from("RustLink"),
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn winrt_toast_tx() -> &'static std::sync::mpsc::Sender<WinrtToastCmd> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<WinrtToastCmd>> =
+        std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<WinrtToastCmd>();
+        std::thread::Builder::new()
+            .name("rl-winrt-toast".into())
+            .spawn(move || {
+                use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+                let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WinrtToastCmd::Show { title, body, otp_code } => {
+                            if winrt_show_toast(&title, &body, otp_code.as_deref()).is_err() {
+                                crate::tray::show_balloon(&title, &body);
+                            }
+                        }
+                        WinrtToastCmd::Progress {
+                            transfer_id,
+                            title,
+                            item_label,
+                            progress,
+                            value_text,
+                            status_text,
+                            seq,
+                            is_initial,
+                        } => {
+                            let _ = winrt_upsert_progress(
+                                &transfer_id,
+                                &title,
+                                &item_label,
+                                progress,
+                                &value_text,
+                                &status_text,
+                                seq,
+                                is_initial,
+                            );
+                        }
+                        WinrtToastCmd::DismissProgress { transfer_id } => {
+                            winrt_dismiss_progress(&transfer_id);
+                        }
+                    }
+                }
+                if hr.is_ok() {
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok();
+        tx
+    })
+}
+
+/// Non-blocking native Windows WinRT Toast notification (zero PowerShell spawn) with instant
+/// Win32 tray balloon fallback if WinRT returns an error.
 pub fn show_windows_toast(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     {
-        let raw_t = sanitize_toast_text(title, 100);
-        let raw_b = sanitize_toast_text(body, 220);
-        let t = xml_escape(&raw_t);
-        let b = xml_escape(&raw_b);
-        let logo_xml = toast_logo_path()
-            .map(|p| {
-                let u = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
-                format!(r#"<image placement="appLogoOverride" src="{}"/>"#, xml_escape(&u))
-            })
-            .unwrap_or_default();
-        let xml = format!(
-            r#"<toast><visual><binding template="ToastGeneric">{logo_xml}<text>{t}</text><text>{b}</text></binding></visual></toast>"#
-        );
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null\n\
-             [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null\n\
-             $xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n\
-             $xml.LoadXml(@'\n{xml}\n'@)\n\
-             $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)\n\
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('RustLink').Show($toast)"
-        );
-        let encoded = encode_ps_command(&script);
-        std::thread::spawn(move || {
-            let ok = hidden_command("powershell")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if !ok {
-                crate::tray::show_balloon(&raw_t, &raw_b);
-            }
+        let _ = winrt_toast_tx().send(WinrtToastCmd::Show {
+            title: sanitize_toast_text(title, 100),
+            body: sanitize_toast_text(body, 220),
+            otp_code: None,
         });
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (title, body);
+    }
+}
+
+/// Native Windows WinRT Toast with an interactive **Copy {code}** button wired directly to the
+/// Windows clipboard in-process (zero PowerShell spawn).
+pub fn show_windows_otp_toast(title: &str, body: &str, otp_code: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = winrt_toast_tx().send(WinrtToastCmd::Show {
+            title: sanitize_toast_text(title, 100),
+            body: sanitize_toast_text(body, 220),
+            otp_code: Some(otp_code.to_string()),
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (title, body, otp_code);
     }
 }
 
@@ -535,10 +716,6 @@ pub fn progress_toast_tag(transfer_id: &str) -> String {
     }
 }
 
-fn ps_single_quote(s: &str) -> String {
-    s.replace('\'', "''")
-}
-
 fn build_progress_toast_xml(title: &str, item_label: &str, logo_xml: &str) -> String {
     let t = xml_escape(&sanitize_toast_text(title, 80));
     let item = xml_escape(&sanitize_toast_text(item_label, 120));
@@ -547,27 +724,8 @@ fn build_progress_toast_xml(title: &str, item_label: &str, logo_xml: &str) -> St
     )
 }
 
-#[cfg(target_os = "windows")]
-fn toast_progress_tx() -> &'static std::sync::mpsc::Sender<String> {
-    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
-    TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::Builder::new()
-            .name("rl-toast-progress".into())
-            .spawn(move || {
-                while let Ok(encoded) = rx.recv() {
-                    let _ = hidden_command("powershell")
-                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded])
-                        .output();
-                }
-            })
-            .ok();
-        tx
-    })
-}
-
-/// Shows or silently updates a native Windows Toast notification with an adaptive `<progress>` bar.
-/// Commands are dispatched on a single FIFO worker thread so `Show` always precedes `Update`.
+/// Shows or silently updates a native Windows WinRT Toast `<progress>` bar on a single FIFO
+/// worker thread (zero PowerShell spawn) so `Show` always precedes `Update`.
 pub fn upsert_windows_progress_toast(
     transfer_id: &str,
     title: &str,
@@ -580,48 +738,16 @@ pub fn upsert_windows_progress_toast(
 ) {
     #[cfg(target_os = "windows")]
     {
-        let tag = progress_toast_tag(transfer_id);
-        let val = match progress {
-            Some(p) => format!("{:.3}", p.clamp(0.0, 1.0)),
-            None => "indeterminate".to_string(),
-        };
-        let v_str = ps_single_quote(&sanitize_toast_text(value_text, 40));
-        let s_str = ps_single_quote(&sanitize_toast_text(status_text, 80));
-        let script = if is_initial {
-            let logo_xml = toast_logo_path()
-                .map(|p| {
-                    let u = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
-                    format!(r#"<image placement="appLogoOverride" src="{}"/>"#, xml_escape(&u))
-                })
-                .unwrap_or_default();
-            let xml = build_progress_toast_xml(title, item_label, &logo_xml);
-            format!(
-                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null\n\
-                 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null\n\
-                 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument\n\
-                 $xml.LoadXml(@'\n{xml}\n'@)\n\
-                 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)\n\
-                 $toast.Tag = '{tag}'\n\
-                 $toast.Group = '{TOAST_PROGRESS_GROUP}'\n\
-                 $m = New-Object 'System.Collections.Generic.Dictionary[string,string]'\n\
-                 $m.Add('progressValue', '{val}')\n\
-                 $m.Add('progressString', '{v_str}')\n\
-                 $m.Add('progressStatus', '{s_str}')\n\
-                 $toast.Data = [Windows.UI.Notifications.NotificationData]::new($m, {seq})\n\
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('RustLink').Show($toast)"
-            )
-        } else {
-            format!(
-                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null\n\
-                 $m = New-Object 'System.Collections.Generic.Dictionary[string,string]'\n\
-                 $m.Add('progressValue', '{val}')\n\
-                 $m.Add('progressString', '{v_str}')\n\
-                 $m.Add('progressStatus', '{s_str}')\n\
-                 $data = [Windows.UI.Notifications.NotificationData]::new($m, {seq})\n\
-                 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('RustLink').Update($data, '{tag}', '{TOAST_PROGRESS_GROUP}') | Out-Null"
-            )
-        };
-        let _ = toast_progress_tx().send(encode_ps_command(&script));
+        let _ = winrt_toast_tx().send(WinrtToastCmd::Progress {
+            transfer_id: transfer_id.to_string(),
+            title: title.to_string(),
+            item_label: item_label.to_string(),
+            progress,
+            value_text: value_text.to_string(),
+            status_text: status_text.to_string(),
+            seq,
+            is_initial,
+        });
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -633,12 +759,9 @@ pub fn upsert_windows_progress_toast(
 pub fn dismiss_windows_progress_toast(transfer_id: &str) {
     #[cfg(target_os = "windows")]
     {
-        let tag = progress_toast_tag(transfer_id);
-        let script = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null\n\
-             [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('{tag}', '{TOAST_PROGRESS_GROUP}', 'RustLink')"
-        );
-        let _ = toast_progress_tx().send(encode_ps_command(&script));
+        let _ = winrt_toast_tx().send(WinrtToastCmd::DismissProgress {
+            transfer_id: transfer_id.to_string(),
+        });
     }
     #[cfg(not(target_os = "windows"))]
     {

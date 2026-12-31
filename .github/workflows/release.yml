@@ -76,12 +76,22 @@ jobs:
 
           Compress-Archive -Path dist/pkg/* -DestinationPath "dist/RustLink-$tag-windows-x64.zip" -Force
 
+      - name: Build Inno Setup installer (.exe)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+              choco install innosetup -y --no-progress
+          }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\rustlink.iss
+          Get-ChildItem packaging\dist\*.exe | Copy-Item -Destination dist\ -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
           path: |
             dist/rustlink.exe
             dist/RustLink-*-windows-x64.zip
+            dist/RustLink-*-Setup-x64.exe
 
   build-android:
     name: Build Android (universal APK)
@@ -132,6 +142,10 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$KS_PATH"
           test -s "$KS_PATH"
           echo "ANDROID_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
 
       - name: Build universal release APK
         working-directory: android
@@ -187,7 +201,8 @@ jobs:
           generate_release_notes: true
           body: |
             ## Downloads
-            - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-windows-x64.zip`** — Recommended for Windows 10/11 (x64). Includes `rustlink.exe`, any required runtime DLLs (if not statically linked), per-user installer (`Install-RustLink.cmd`), `Uninstall-RustLink.cmd`, and `README.txt`.
+            - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-Setup-x64.exe`** — Inno Setup Windows installer (per-user by default, optional desktop shortcut & startup entry, AUMID toast registration).
+            - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-windows-x64.zip`** — Recommended portable zip for Windows 10/11 (x64). Includes `rustlink.exe`, any required runtime DLLs (if not statically linked), per-user installer (`Install-RustLink.cmd`), `Uninstall-RustLink.cmd`, and `README.txt`.
             - **`rustlink.exe`** — Standalone portable executable.
             - **`RustLink-${{ github.event.inputs.tag || github.ref_name }}-android-universal.apk`** — Universal Android APK (`work.mohitpatel.rustlink`, Android 8.0–16, `arm64-v8a` / `armeabi-v7a` / `x86` / `x86_64`).
             - **`SHA256SUMS.txt`** — Checksums for all assets.

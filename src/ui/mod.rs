@@ -59,6 +59,7 @@ pub struct RustLinkApp {
     pub show_file_transfer: bool,
     pub show_guest_share: bool,
     pub show_phone_files: bool,
+    pub show_health_panel: bool,
     pub show_browser_history: bool,
     pub show_clipboard_pool: bool,
     guest_share: crate::guest_share::GuestShareController,
@@ -387,6 +388,7 @@ impl RustLinkApp {
             show_file_transfer: false,
             show_guest_share: false,
             show_phone_files: false,
+            show_health_panel: false,
             show_browser_history: false,
             show_clipboard_pool: false,
             guest_share: crate::guest_share::GuestShareController::default(),
@@ -899,9 +901,10 @@ impl RustLinkApp {
         if let Some(ref tray) = self.tray {
             tray.show_main_window();
         }
-        platform::show_windows_toast(
+        platform::show_windows_otp_toast(
             "Verification code detected",
-            &format!("Code {code} from {sender} — click Copy inside RustLink."),
+            &format!("Code {code} from {sender}"),
+            &code,
         );
     }
 
@@ -2504,6 +2507,7 @@ impl RustLinkApp {
                 self.show_file_transfer = false;
                 self.show_guest_share = false;
                 self.show_phone_files = false;
+                self.show_health_panel = false;
                 self.pairing.open = false;
                 self.photos_ui.close_lightbox();
             }
@@ -2854,6 +2858,9 @@ impl eframe::App for RustLinkApp {
                 }
                 if actions.open_pairing {
                     self.pairing.open = true;
+                }
+                if actions.open_health_panel {
+                    self.show_health_panel = true;
                 }
                 if actions.open_settings_notifications {
                     self.active_tab = MainTab::Settings;
@@ -3553,6 +3560,60 @@ impl eframe::App for RustLinkApp {
             &mut self.phone_browser,
             p,
         );
+        // #2 Clickable Health & Phone Permissions Panel
+        let (hp_name, hp_conn) = self
+            .data
+            .active_device(self.settings.primary_device_id.as_deref())
+            .map(|d| (d.name.clone(), d.connected))
+            .unwrap_or_else(|| ("No phone paired".to_string(), false));
+        let hp_act = dialogs::render_health_panel_window(
+            ui.ctx(),
+            &mut self.show_health_panel,
+            &hp_name,
+            hp_conn,
+            &self.lan_ip,
+            self.settings.server_port,
+            &self.cert_fingerprint,
+            &self.host_endpoints.endpoints,
+            self.bt_rfcomm_active,
+            &self.bt_status_detail,
+            self.phone_perms.as_ref(),
+            p,
+        );
+        if hp_act.refresh {
+            self.server_handle.send_command(DesktopCommand::SyncNow);
+            self.push_toast("Status refresh requested", "Asked phone to resend permissions and status.", "Device");
+        }
+        if hp_act.prompt_phone {
+            if self.server_handle.send_command(DesktopCommand::OpenPermissions) {
+                self.push_toast("Prompt sent", "Sent a Permissions alert to your phone.", "Device");
+            } else {
+                self.push_toast("Phone offline", "Connect your phone first to send a prompt.", "Device");
+            }
+        }
+        if hp_act.copy_diagnostics {
+            let missing = self
+                .phone_perms
+                .as_ref()
+                .map(|r| r.missing_labels().join(", "))
+                .unwrap_or_else(|| "unknown".into());
+            let diag = format!(
+                "RustLink v{}\nDevice: {} ({})\nServer: {}:{} (TLS {})\nBT RFCOMM PC: {} ({})\nBT Phone: {}\nMissing perms: {}",
+                env!("CARGO_PKG_VERSION"),
+                hp_name,
+                if hp_conn { "connected" } else { "offline" },
+                self.lan_ip,
+                self.settings.server_port,
+                &self.cert_fingerprint.chars().take(16).collect::<String>(),
+                self.bt_rfcomm_active,
+                self.bt_status_detail,
+                self.phone_perms.as_ref().map(|r| r.bluetooth_state.as_str()).unwrap_or("none"),
+                if missing.is_empty() { "none" } else { &missing }
+            );
+            if platform::set_clipboard_text(&diag) {
+                self.push_toast("Copied diagnostics", "Health summary copied to clipboard.", "Device");
+            }
+        }
         if let Some(folder) = pb_act.refresh_folder {
             let sent = self.server_handle.send_command(DesktopCommand::ListPhoneFiles {
                 req_id: Uuid::new_v4().simple().to_string()[..8].to_string(),

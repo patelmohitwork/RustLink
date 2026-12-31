@@ -11,6 +11,7 @@ pub struct LeftRailActions {
     pub open_settings_audio: bool,
     pub open_file_transfer: bool,
     pub open_browser_history: bool,
+    pub open_health_panel: bool,
     pub refresh_connection: bool,
     pub save_device_state: bool,
     pub removed_notif_id: Option<String>,
@@ -41,6 +42,7 @@ pub fn render_left_rail(
         open_settings_audio: false,
         open_file_transfer: false,
         open_browser_history: false,
+        open_health_panel: false,
         refresh_connection: false,
         save_device_state: false,
         removed_notif_id: None,
@@ -129,11 +131,20 @@ pub fn render_left_rail(
                     });
             } else if !dev.bluetooth_connected {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(bt_unavailable_reason(bt_rfcomm_active, bt_status_detail, phone_perms))
-                        .size(11.5)
-                        .color(p.text_muted),
-                );
+                let bt_lbl = ui
+                    .add(
+                        egui::Label::new(
+                            RichText::new(bt_unavailable_reason(bt_rfcomm_active, bt_status_detail, phone_perms))
+                                .size(11.5)
+                                .color(p.text_muted),
+                        )
+                        .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click to open Health & phone permissions");
+                if bt_lbl.clicked() {
+                    actions.open_health_panel = true;
+                }
             }
             if dev.connected
                 && let Some(rep) = phone_perms
@@ -146,8 +157,31 @@ pub fn render_left_rail(
                     } else {
                         format!("Missing on phone: {}, {} +{} more", missing[0], missing[1], missing.len() - 2)
                     };
-                    ui.label(RichText::new(short).size(11.0).color(p.warning))
-                        .on_hover_text(format!("Grant in RustLink → Permissions on your phone:\n• {}", missing.join("\n• ")));
+                    let perm_lbl = ui
+                        .add(
+                            egui::Label::new(RichText::new(short).size(11.0).color(p.warning))
+                                .sense(egui::Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!(
+                            "Click to open Health & permissions:\n• {}",
+                            missing.join("\n• ")
+                        ));
+                    if perm_lbl.clicked() {
+                        actions.open_health_panel = true;
+                    }
+                }
+            }
+            if dev.connected {
+                ui.add_space(3.0);
+                let hp_link = ui
+                    .add(
+                        egui::Label::new(RichText::new("Health & permissions").size(11.0).color(p.accent))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if hp_link.clicked() {
+                    actions.open_health_panel = true;
                 }
             }
 

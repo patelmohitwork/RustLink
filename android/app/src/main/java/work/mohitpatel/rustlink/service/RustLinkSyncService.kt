@@ -215,6 +215,28 @@ class RustLinkSyncService : Service() {
         registerNetwork()
         registerObservers()
         registerCallStateListener()
+        restorePendingUploads(store)
+    }
+
+    private fun restorePendingUploads(store: work.mohitpatel.rustlink.security.SecureStore) {
+        if (activePc == null) return
+        val pending = store.loadPendingUploads()
+        for (item in pending) {
+            val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: continue
+            savedUploadParams[item.id] = Triple(uri, item.filename, item.kind)
+            updateActiveTransfer(
+                work.mohitpatel.rustlink.net.ActiveTransferState(
+                    id = item.id,
+                    filename = item.filename,
+                    totalBytes = item.totalBytes,
+                    bytesDone = 0L,
+                    speedBps = 0L,
+                    outgoing = true,
+                    paused = true,
+                    status = "Paused — tap Resume"
+                )
+            )
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -985,6 +1007,18 @@ class RustLinkSyncService : Service() {
                     postPcTextNotification(text)
                 }
             }
+            "open_permissions" -> {
+                val piIntent = Intent(this, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_OPEN_PERMISSIONS
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                postActionNotification(
+                    id = 2299,
+                    title = "Review RustLink permissions",
+                    body = "Your PC asked you to check missing permissions on this phone.",
+                    intent = piIntent
+                )
+            }
             "list_phone_files" -> {
                 val reqId = obj.optString("req_id")
                 val folder = obj.optString("folder", "downloads")
@@ -1346,6 +1380,23 @@ class RustLinkSyncService : Service() {
         pausedIds.remove(id)
         canceledIds.remove(id)
         savedUploadParams[id] = Triple(uri, displayName, kind)
+        // Persist URI grant (if provider supports it) + queue metadata so paused uploads survive app restarts.
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val persistTotal = runCatching {
+            contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+        }.getOrDefault(0L).coerceAtLeast(0L)
+        (application as RustLinkApp).store.upsertPendingUpload(
+            work.mohitpatel.rustlink.security.SecureStore.PendingUpload(
+                id = id,
+                uriString = uri.toString(),
+                filename = displayName,
+                kind = kind,
+                totalBytes = persistTotal,
+                createdMs = System.currentTimeMillis()
+            )
+        )
         updateActiveTransfer(
             work.mohitpatel.rustlink.net.ActiveTransferState(
                 id = id,
@@ -1404,6 +1455,7 @@ class RustLinkSyncService : Service() {
             )
             res.onSuccess { up ->
                 savedUploadParams.remove(id)
+                store.removePendingUpload(id)
                 removeActiveTransfer(id)
                 clearTransferNotification(id)
                 store.addTransfer(
@@ -1445,6 +1497,7 @@ class RustLinkSyncService : Service() {
                     }
                     is work.mohitpatel.rustlink.net.TransferCanceledException -> {
                         savedUploadParams.remove(id)
+                        store.removePendingUpload(id)
                         removeActiveTransfer(id)
                         clearTransferNotification(id)
                     }
@@ -1916,6 +1969,7 @@ class RustLinkSyncService : Service() {
             svc.pausedIds.remove(id)
             svc.savedUploadParams.remove(id)
             svc.savedDownloadEntries.remove(id)
+            (svc.application as RustLinkApp).store.removePendingUpload(id)
             svc.removeActiveTransfer(id)
             svc.clearTransferNotification(id)
             val pc = svc.activePc
